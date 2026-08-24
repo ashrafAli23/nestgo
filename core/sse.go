@@ -1,8 +1,9 @@
 package core
 
 import (
-	"fmt"
+	"context"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -18,19 +19,39 @@ type SSEEvent struct {
 	Retry int
 }
 
+// sseFieldSanitizer strips newlines from single-line SSE fields (id/event)
+// so user-derived values cannot inject additional SSE fields or events.
+var sseFieldSanitizer = strings.NewReplacer("\n", "", "\r", "")
+
 // Format returns the SSE-formatted string for this event.
+//
+// Fields are sanitized per the SSE spec: newlines are stripped from ID and
+// Event (preventing field injection), carriage returns are removed from Data,
+// and multi-line Data is emitted as one "data:" line per line.
 func (e SSEEvent) Format() string {
 	var b strings.Builder
 	if e.ID != "" {
-		fmt.Fprintf(&b, "id: %s\n", e.ID)
+		b.WriteString("id: ")
+		b.WriteString(sseFieldSanitizer.Replace(e.ID))
+		b.WriteByte('\n')
 	}
 	if e.Event != "" {
-		fmt.Fprintf(&b, "event: %s\n", e.Event)
+		b.WriteString("event: ")
+		b.WriteString(sseFieldSanitizer.Replace(e.Event))
+		b.WriteByte('\n')
 	}
 	if e.Retry > 0 {
-		fmt.Fprintf(&b, "retry: %d\n", e.Retry)
+		b.WriteString("retry: ")
+		b.WriteString(strconv.Itoa(e.Retry))
+		b.WriteByte('\n')
 	}
-	fmt.Fprintf(&b, "data: %s\n\n", e.Data)
+	data := strings.ReplaceAll(e.Data, "\r", "")
+	for _, line := range strings.Split(data, "\n") {
+		b.WriteString("data: ")
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
 	return b.String()
 }
 
@@ -45,21 +66,38 @@ func NewSSEStream(bufferSize int) SSEStream {
 }
 
 // sseReader adapts an SSEStream to io.Reader for use with SendStream.
+//
+// Each Read returns at most one whole formatted event (when it fits in p),
+// so adapters that flush after every write deliver events in real time.
+// Read observes ctx so a client disconnect terminates the stream instead of
+// blocking forever on the channel.
 type sseReader struct {
+	ctx    context.Context
 	stream SSEStream
 	buf    []byte
 }
 
 func (r *sseReader) Read(p []byte) (n int, err error) {
-	// Drain buffer first
+	// Drain buffer first (an event larger than p spans multiple reads).
 	if len(r.buf) > 0 {
 		n = copy(p, r.buf)
 		r.buf = r.buf[n:]
 		return n, nil
 	}
 
-	// Read next event from channel
-	event, ok := <-r.stream
+	// Read next event from channel, aborting when the request context is
+	// canceled (client disconnect, server shutdown, timeout).
+	var event SSEEvent
+	var ok bool
+	if r.ctx == nil {
+		event, ok = <-r.stream
+	} else {
+		select {
+		case <-r.ctx.Done():
+			return 0, io.EOF
+		case event, ok = <-r.stream:
+		}
+	}
 	if !ok {
 		return 0, io.EOF
 	}
@@ -73,17 +111,26 @@ func (r *sseReader) Read(p []byte) (n int, err error) {
 }
 
 // SSE sets up Server-Sent Events headers and streams events from the channel.
-// The function blocks until the channel is closed or the client disconnects.
+// The function blocks until the channel is closed or the client disconnects
+// (the request context is canceled).
+//
+// Producers should also select on the request context so they stop instead of
+// blocking on a full channel after the client goes away:
 //
 //	func (ctrl *Controller) Events(c core.Context) error {
+//	    ctx := c.RequestCtx()
 //	    stream := core.NewSSEStream(10)
 //	    go func() {
 //	        defer close(stream)
 //	        for i := 0; i < 5; i++ {
-//	            stream <- core.SSEEvent{
+//	            select {
+//	            case stream <- core.SSEEvent{
 //	                Event: "message",
 //	                Data:  fmt.Sprintf(`{"count": %d}`, i),
 //	                ID:    fmt.Sprintf("%d", i),
+//	            }:
+//	            case <-ctx.Done():
+//	                return
 //	            }
 //	            time.Sleep(time.Second)
 //	        }
@@ -96,6 +143,6 @@ func SSE(c Context, stream SSEStream) error {
 	c.SetHeader("Connection", "keep-alive")
 	c.SetHeader("X-Accel-Buffering", "no")
 
-	reader := &sseReader{stream: stream}
+	reader := &sseReader{ctx: c.RequestCtx(), stream: stream}
 	return c.SendStream(reader)
 }

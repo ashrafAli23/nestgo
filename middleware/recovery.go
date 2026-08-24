@@ -15,6 +15,15 @@ type RecoveryConfig struct {
 	StackSize int
 	// EnableStackTrace includes stack trace in the error details. Default: true in debug, false in production.
 	EnableStackTrace bool
+	// ExposeError includes the recovered panic value's message in the client
+	// response. Default: false — the client always receives a generic
+	// "Internal Server Error" message, and the panic value plus stack are
+	// only logged via LogFunc. Enable ONLY for local development: panic
+	// messages routinely contain internal details (DSNs, file paths, hosts)
+	// that must never reach clients in production.
+	// Note: panics with a *core.HTTPError value are always passed through
+	// as-is — those are intentional, client-facing errors.
+	ExposeError bool
 	// LogFunc is called when a panic is recovered. Default: fmt.Printf.
 	LogFunc func(c core.Context, err interface{}, stack string)
 	// ErrorHandler is called to produce the error response. If set, overrides
@@ -101,34 +110,38 @@ func Recovery(config ...RecoveryConfig) core.MiddlewareFunc {
 						return
 					}
 
-					// Preserve typed errors: if user panicked with an error or
-					// *HTTPError, use its status code and message instead of
-					// always returning a generic 500.
+					// Preserve intentional *HTTPError panics (status + message
+					// chosen by the application). For everything else the
+					// client message is generic unless ExposeError is set —
+					// arbitrary panic text (driver errors, paths, hosts) must
+					// never leak to clients by default. The full panic value
+					// and stack were already logged above.
+					message := "Internal Server Error"
+					if cfg.ExposeError {
+						switch v := r.(type) {
+						case error:
+							message = v.Error()
+						default:
+							message = fmt.Sprintf("%v", r)
+						}
+					}
+
 					if !needsStack {
 						// Fast path: no stack in response — avoid map allocation
-						switch v := r.(type) {
-						case *core.HTTPError:
-							returnErr = v
-						case error:
-							returnErr = core.ErrInternalServer(v.Error())
-						default:
-							returnErr = core.ErrInternalServer("internal server error")
+						if httpErr, ok := r.(*core.HTTPError); ok {
+							returnErr = httpErr
+						} else {
+							returnErr = core.ErrInternalServer(message)
 						}
 						return
 					}
 
-					switch v := r.(type) {
-					case *core.HTTPError:
-						returnErr = core.NewHTTPErrorWithDetails(v.Code, v.Message, map[string]interface{}{
+					if httpErr, ok := r.(*core.HTTPError); ok {
+						returnErr = core.NewHTTPErrorWithDetails(httpErr.Code, httpErr.Message, map[string]interface{}{
 							"stack": stack,
 						})
-					case error:
-						returnErr = core.NewHTTPErrorWithDetails(500, v.Error(), map[string]interface{}{
-							"stack": stack,
-						})
-					default:
-						returnErr = core.NewHTTPErrorWithDetails(500, "internal server error", map[string]interface{}{
-							"panic": fmt.Sprintf("%v", r),
+					} else {
+						returnErr = core.NewHTTPErrorWithDetails(500, message, map[string]interface{}{
 							"stack": stack,
 						})
 					}

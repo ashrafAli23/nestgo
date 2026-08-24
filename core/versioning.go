@@ -44,8 +44,7 @@ func VersionGuard(config VersioningConfig, version string) Guard {
 
 		case MediaTypeVersioning:
 			accept := c.GetHeader("Accept")
-			versionTag := fmt.Sprintf("v%s", version)
-			if !strings.Contains(accept, versionTag) {
+			if !MediaTypeAcceptsVersion(accept, version) {
 				return false, ErrNotFound("unsupported media type version")
 			}
 			return true, nil
@@ -55,4 +54,35 @@ func VersionGuard(config VersioningConfig, version string) Guard {
 			return true, nil
 		}
 	})
+}
+
+// MediaTypeAcceptsVersion reports whether the Accept header value contains the
+// versioned media-type token "v{version}" as an exact token (e.g. "v1" in
+// "application/vnd.api.v1+json"). Unlike a raw substring check, "v1" does not
+// match a longer version such as "v10" or "v12", nor "v1.2".
+func MediaTypeAcceptsVersion(accept, version string) bool {
+	if version == "" {
+		return false
+	}
+	token := "v" + version
+	for start := 0; ; {
+		idx := strings.Index(accept[start:], token)
+		if idx < 0 {
+			return false
+		}
+		begin := start + idx
+		end := begin + len(token)
+		beforeOK := begin == 0 || !isVersionAlphaNum(accept[begin-1])
+		// The character after the token must not continue the version
+		// ("v1" must not match "v12" or "v1.2").
+		afterOK := end == len(accept) || (!isVersionAlphaNum(accept[end]) && accept[end] != '.')
+		if beforeOK && afterOK {
+			return true
+		}
+		start = begin + 1
+	}
+}
+
+func isVersionAlphaNum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }

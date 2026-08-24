@@ -5,6 +5,55 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Bumped the `go` directive from `1.25.0` to `1.25.14`, pulling in Go standard-library security fixes (including `crypto/x509`, `encoding/asn1`, `encoding/pem`, `net/url`, and `os` advisories GO-2025-4007…GO-2026-5972). `govulncheck ./...` now reports zero reachable vulnerabilities.
+
+### Changed
+
+- Upgraded dependencies to latest stable: `go.uber.org/zap` v1.28.0, `go.uber.org/multierr` v1.11.0, `golang.org/x/sys` v0.47.0 (`go.uber.org/fx` v1.24.0 was already latest).
+- Internal: simplified `IsWebSocketRequest` header check (no behavior change).
+
+### Added
+
+- `Config.ReadHeaderTimeout`, `Config.IdleTimeout`, `Config.MaxHeaderBytes` — server hardening fields (defaults 10s / 60s / 1 MB), mapped by the adapters onto the underlying HTTP server
+- `core.MediaTypeAcceptsVersion(accept, version)` — exact-token media-type version matching helper
+- `core.ResponseResetter`, `core.ResponseHeaderReader`, `core.SameSiteCookieSetter` — optional adapter capability interfaces used by the ETag, Idempotency, and CSRF middleware when the adapter implements them
+- `RateLimitConfig.MaxKeys` (default 100,000) — bounds rate-limiter memory under unique-key floods
+- `RecoveryConfig.ExposeError` (default false) — opt-in inclusion of panic messages in 500 responses for development
+- `IdempotencyConfig.KeyScopeFunc` — scope idempotency keys by principal/tenant; `IdempotencyConfig.MaxEntries` (default 10,000) bounds the in-memory store; `IdempotencyEntry.ContentType` preserves the replayed Content-Type
+- `CSRFConfig.SameSite` (default "Lax") — SameSite attribute for the CSRF cookie
+
+### Fixed
+
+- di: server startup errors (port in use, bad certificate) now shut the app down with exit code 1 instead of leaving a zombie process with no listener; graceful shutdown no longer logs a spurious server error
+- di: lifecycle order corrected — `OnModuleInit` completes before the server listens; on shutdown the server drains in-flight requests before `OnShutdown` hooks and `OnModuleDestroy` run
+- di: header/media-type versioning now mounts one dispatch route per method+path that routes to the matching version (previously duplicate registration made Gin panic at startup and left Fiber 404ing every version after the first); misconfigurations (duplicate route within a version, `ANY` mixed with specific methods, `Static`/`StaticFile` on versioned controllers, collision with a non-versioned route) fail startup with clear errors
+- di: half-configured TLS (only one of `TLSCertFile`/`TLSKeyFile`) fails startup instead of silently serving plaintext HTTP
+- middleware: `Recovery()` no longer exposes panic messages to clients by default — generic 500, details logged server-side only (see `ExposeError`)
+- middleware: `BodyLimit()` enforces the limit on the actual body, closing the chunked-encoding / lying-Content-Length bypass
+- middleware: `Idempotency()` — cache keys are hashed with method+path (plus optional `KeyScopeFunc`) so a reused key cannot replay another endpoint's response; non-2xx responses are no longer cached; a handler panic releases the in-flight marker; replays preserve Content-Type; the in-memory store is bounded and sharded
+- middleware: `CSRF()` cookie is now set with a SameSite attribute (default Lax)
+- middleware: rate limiter keeps the adapter-derived `ClientIP()` key (never raw `X-Forwarded-For`), bounds memory via `MaxKeys`, and no longer stalls in-flight requests behind a full-shard cleanup scan
+- core: error handlers and `HTTPErrorFilter` unwrap wrapped errors with `errors.As`; non-`HTTPError` errors return a generic "Internal Server Error" and log the real error server-side
+- core: media-type versioning matches versions as exact tokens — `v1` no longer matches `v10`, `v12`, or `v1.2`
+- core: SSE streams terminate when the request context is canceled (client disconnect, shutdown) and hand each event to the adapter as one write for real-time delivery; `SSEEvent.Format` sanitizes newlines (multi-line data becomes multiple `data:` lines; no field injection)
+- core: `QueryDTO[T]()` binds from query parameters via the `query` tag instead of calling the body binder
+- core: `Handle1`–`Handle4` return 204 No Content for typed-nil results instead of `200` with a `null` body
+- core: `HTTPErrorFilter` with a nil `Formatter` falls back to `DefaultErrorHandler` instead of panicking
+- core: data race between `SetLogger` and `Log` fixed (atomic pointer)
+- middleware: `Timeout()` substitutes a 504 only when nothing has been committed; it never rewrites an already-written response (docs now state the deadline-propagation contract)
+- middleware: `ETag()` no longer sets headers/status after the response is committed — 304 via `ResponseResetter` where the adapter supports it, ETag-header-only otherwise
+- di: `ShutdownTimeout` values above 15s are no longer silently truncated by fx's default stop budget
+- di: `/ready` is registered whenever `ReadinessCheck` is set, independently of `HealthCheck`
+- di: signal-listener goroutine no longer leaks when the app is stopped programmatically
+- di: `Config.RequestTimeout` is now actually applied — `NewApp` registers the global `Timeout` middleware when the field is set (previously declared but never wired)
+- middleware: `GzipJSON()` pools gzip writers per compression level instead of allocating one per response
+
+---
+
 ## [1.3.0] - 2026-04-09
 
 ### Added

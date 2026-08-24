@@ -8,14 +8,15 @@ import (
 // RegisterHealthEndpoints registers /health and /ready based on config.
 // Invoked automatically by CoreModule.
 func RegisterHealthEndpoints(server core.Server, config *core.Config) {
-	if !config.HealthCheck {
-		return
+	if config.HealthCheck {
+		server.GET("/health", func(c core.Context) error {
+			return c.JSON(200, map[string]string{"status": "ok"})
+		})
 	}
 
-	server.GET("/health", func(c core.Context) error {
-		return c.JSON(200, map[string]string{"status": "ok"})
-	})
-
+	// /ready is registered whenever a ReadinessCheck is configured,
+	// independently of HealthCheck — a configured readiness probe must
+	// never silently 404.
 	if config.ReadinessCheck != nil {
 		check := config.ReadinessCheck
 		server.GET("/ready", func(c core.Context) error {

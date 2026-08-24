@@ -15,7 +15,11 @@ type RateLimitConfig struct {
 	// Window is the time window for rate limiting.
 	Window time.Duration
 	// KeyFunc extracts the rate limit key from the request (e.g. IP, user ID).
-	// Default: ClientIP.
+	// Default: c.ClientIP() — the adapter-derived client IP. NOTE: for the
+	// IP to be trustworthy behind a reverse proxy, the adapter/engine must be
+	// configured with trusted proxies (e.g. gin's SetTrustedProxies);
+	// otherwise a client can spoof X-Forwarded-For and rotate keys. Never
+	// key on a raw X-Forwarded-For header value yourself.
 	KeyFunc func(c core.Context) string
 	// Message is the error message when rate limited. Default: "too many requests".
 	Message string
@@ -26,6 +30,11 @@ type RateLimitConfig struct {
 	SkipFunc func(c core.Context) bool
 	// Headers controls whether to set X-RateLimit-* headers. Default: true.
 	Headers bool
+	// MaxKeys caps the total number of distinct keys tracked in memory,
+	// bounding memory even when an attacker rotates keys (e.g. spoofed IPs).
+	// When a shard is full, expired entries are evicted first; if none are
+	// expired, the entry closest to expiry is evicted. Default: 100000.
+	MaxKeys int
 	// Stop is an optional channel that, when closed, stops the background
 	// cleanup goroutine. If nil, the goroutine runs for the process lifetime.
 	// Useful for tests and hot-reload scenarios to prevent goroutine leaks.
@@ -43,8 +52,13 @@ func DefaultRateLimitConfig() RateLimitConfig {
 		Message:    "too many requests",
 		StatusCode: 429,
 		Headers:    true,
+		MaxKeys:    defaultRateLimitMaxKeys,
 	}
 }
+
+// defaultRateLimitMaxKeys bounds the limiter's memory: at most this many
+// distinct keys are tracked across all shards.
+const defaultRateLimitMaxKeys = 100_000
 
 type rateLimitEntry struct {
 	count     int
@@ -80,6 +94,36 @@ func getShard(shards []*rateLimitShard, key string) *rateLimitShard {
 	return shards[h%rateLimitShards]
 }
 
+// evictLocked makes room for one new entry in a full shard. Must be called
+// with shard.mu held. It samples a bounded number of entries, evicting
+// expired ones first; if none are expired, it evicts the sampled entry
+// closest to expiry. Bounded work — never a full-shard scan on the hot path.
+func (s *rateLimitShard) evictLocked(now time.Time) {
+	const sampleSize = 64
+	var (
+		oldestKey string
+		oldest    time.Time
+		seen      int
+		evicted   bool
+	)
+	for key, entry := range s.store {
+		if now.After(entry.expiresAt) {
+			delete(s.store, key)
+			evicted = true
+		} else if oldestKey == "" || entry.expiresAt.Before(oldest) {
+			oldestKey = key
+			oldest = entry.expiresAt
+		}
+		seen++
+		if seen >= sampleSize {
+			break
+		}
+	}
+	if !evicted && oldestKey != "" {
+		delete(s.store, oldestKey)
+	}
+}
+
 // RateLimit returns a rate limiting middleware.
 func RateLimit(config ...RateLimitConfig) core.MiddlewareFunc {
 	cfg := DefaultRateLimitConfig()
@@ -102,6 +146,14 @@ func RateLimit(config ...RateLimitConfig) core.MiddlewareFunc {
 		cfg.Message = "too many requests"
 	}
 
+	if cfg.MaxKeys <= 0 {
+		cfg.MaxKeys = defaultRateLimitMaxKeys
+	}
+	perShardCap := cfg.MaxKeys / rateLimitShards
+	if perShardCap < 1 {
+		perShardCap = 1
+	}
+
 	shards := newShardedStore()
 
 	// Pre-format static header value to avoid repeated Sprintf
@@ -118,18 +170,41 @@ func RateLimit(config ...RateLimitConfig) core.MiddlewareFunc {
 	go func() {
 		ticker := time.NewTicker(cfg.Window)
 		defer ticker.Stop()
+		// Reusable scratch slice for expired keys — avoids per-tick allocation.
+		var expired []string
+		const deleteBatch = 1024
 		for {
 			select {
 			case <-ticker.C:
 				now := time.Now()
 				for _, shard := range shards {
+					// Collect expired keys under the lock (read-only pass),
+					// then delete in short lock windows so in-flight requests
+					// on this shard never stall behind a full scan-and-delete.
 					shard.mu.Lock()
+					expired = expired[:0]
 					for key, entry := range shard.store {
 						if now.After(entry.expiresAt) {
-							delete(shard.store, key)
+							expired = append(expired, key)
 						}
 					}
 					shard.mu.Unlock()
+
+					for i := 0; i < len(expired); i += deleteBatch {
+						end := i + deleteBatch
+						if end > len(expired) {
+							end = len(expired)
+						}
+						shard.mu.Lock()
+						for _, key := range expired[i:end] {
+							// Re-check: the entry may have been refreshed
+							// by a request between our passes.
+							if e, ok := shard.store[key]; ok && now.After(e.expiresAt) {
+								delete(shard.store, key)
+							}
+						}
+						shard.mu.Unlock()
+					}
 				}
 			case <-stop:
 				return
@@ -150,6 +225,11 @@ func RateLimit(config ...RateLimitConfig) core.MiddlewareFunc {
 			shard.mu.Lock()
 			entry, exists := shard.store[key]
 			if !exists || now.After(entry.expiresAt) {
+				if !exists && len(shard.store) >= perShardCap {
+					// Shard at capacity — evict (expired first) so a flood
+					// of unique keys cannot grow memory without bound.
+					shard.evictLocked(now)
+				}
 				entry = &rateLimitEntry{
 					count:     0,
 					expiresAt: now.Add(cfg.Window),

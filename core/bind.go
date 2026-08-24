@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 )
@@ -90,12 +91,13 @@ func Body[T any](c Context) (*T, error) {
 // ─── Query DTO Extractor ────────────────────────────────────────────────────
 
 // QueryDTO binds query string parameters to a DTO struct and validates it.
-// The struct should use `query:"fieldname"` tags for mapping.
 // This is the Go equivalent of NestJS's @Query() decorator with a DTO.
 //
-// Note: This does manual field extraction from query params. For full
-// struct binding from query strings, use c.Bind() with the appropriate
-// struct tags for your adapter (form: for gin, query: for fiber).
+// Field mapping: each struct field is looked up by its `query:"name"` tag,
+// falling back to the `json:"name"` tag, then to the lowercased field name.
+// A tag of "-" skips the field. Supported field types: string, bool, all
+// int/uint variants, float32/float64, and []string (comma-separated values).
+// Missing parameters leave the field at its zero value.
 //
 // Usage:
 //
@@ -109,9 +111,8 @@ func Body[T any](c Context) (*T, error) {
 //	}
 func QueryDTO[T any](c Context) (*T, error) {
 	dto := new(T)
-	// Use the underlying Bind which supports query params via struct tags
-	if err := c.Bind(dto); err != nil {
-		return nil, ErrBadRequest("invalid query parameters: " + err.Error())
+	if err := bindQueryStruct(c, reflect.ValueOf(dto).Elem()); err != nil {
+		return nil, err
 	}
 	if globalValidateFunc != nil {
 		if err := globalValidateFunc(dto); err != nil {
@@ -124,6 +125,97 @@ func QueryDTO[T any](c Context) (*T, error) {
 		}
 	}
 	return dto, nil
+}
+
+// bindQueryStruct populates the fields of a struct value from query string
+// parameters via reflection. Embedded structs are bound recursively.
+func bindQueryStruct(c Context, v reflect.Value) error {
+	if v.Kind() != reflect.Struct {
+		return ErrBadRequest("query DTO must be a struct")
+	}
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		if sf.Anonymous && sf.Type.Kind() == reflect.Struct && sf.Tag.Get("query") == "" && sf.Tag.Get("json") == "" {
+			if err := bindQueryStruct(c, v.Field(i)); err != nil {
+				return err
+			}
+			continue
+		}
+		name := queryFieldName(sf)
+		if name == "-" {
+			continue
+		}
+		raw := c.Query(name)
+		if raw == "" {
+			continue
+		}
+		if err := setQueryField(v.Field(i), name, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queryFieldName resolves the query parameter name for a struct field:
+// `query` tag first, then `json` tag, then the lowercased field name.
+func queryFieldName(sf reflect.StructField) string {
+	for _, tag := range []string{"query", "json"} {
+		if tv := sf.Tag.Get(tag); tv != "" {
+			name, _, _ := strings.Cut(tv, ",")
+			if name != "" {
+				return name
+			}
+		}
+	}
+	return strings.ToLower(sf.Name)
+}
+
+// setQueryField assigns a raw query value to a struct field, converting to
+// the field's type. Unsupported field kinds are silently skipped.
+func setQueryField(fv reflect.Value, name, raw string) error {
+	switch fv.Kind() {
+	case reflect.String:
+		fv.SetString(raw)
+	case reflect.Bool:
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			return ErrBadRequest(fmt.Sprintf("query parameter '%s' must be a boolean", name))
+		}
+		fv.SetBool(b)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n, err := strconv.ParseInt(raw, 10, fv.Type().Bits())
+		if err != nil {
+			return ErrBadRequest(fmt.Sprintf("query parameter '%s' must be an integer", name))
+		}
+		fv.SetInt(n)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		n, err := strconv.ParseUint(raw, 10, fv.Type().Bits())
+		if err != nil {
+			return ErrBadRequest(fmt.Sprintf("query parameter '%s' must be a non-negative integer", name))
+		}
+		fv.SetUint(n)
+	case reflect.Float32, reflect.Float64:
+		f, err := strconv.ParseFloat(raw, fv.Type().Bits())
+		if err != nil {
+			return ErrBadRequest(fmt.Sprintf("query parameter '%s' must be a number", name))
+		}
+		fv.SetFloat(f)
+	case reflect.Slice:
+		if fv.Type().Elem().Kind() != reflect.String {
+			return nil
+		}
+		parts := strings.Split(raw, ",")
+		s := reflect.MakeSlice(fv.Type(), len(parts), len(parts))
+		for i, p := range parts {
+			s.Index(i).SetString(p)
+		}
+		fv.Set(s)
+	}
+	return nil
 }
 
 // ─── Single Param Extractors ────────────────────────────────────────────────

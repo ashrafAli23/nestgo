@@ -1,5 +1,7 @@
 package core
 
+import "errors"
+
 // ExceptionFilter handles errors for specific routes or controllers.
 // CanHandle returns true if this filter should handle the error.
 // Handle formats and sends the error response.
@@ -29,16 +31,23 @@ func UseFilters(filters ...ExceptionFilter) MiddlewareFunc {
 	}
 }
 
-// HTTPErrorFilter handles all *HTTPError with a custom formatter.
+// HTTPErrorFilter handles all *HTTPError (including wrapped ones) with a
+// custom formatter. When Formatter is nil, it falls back to the default
+// error format instead of panicking.
 type HTTPErrorFilter struct {
 	Formatter func(c Context, httpErr *HTTPError)
 }
 
 func (f *HTTPErrorFilter) CanHandle(err error) bool {
-	_, ok := err.(*HTTPError)
-	return ok
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr)
 }
 
 func (f *HTTPErrorFilter) Handle(c Context, err error) {
-	f.Formatter(c, err.(*HTTPError))
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || f.Formatter == nil {
+		DefaultErrorHandler(c, err)
+		return
+	}
+	f.Formatter(c, httpErr)
 }

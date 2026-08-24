@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -68,15 +69,20 @@ func ErrUnprocessable(msg string) *HTTPError {
 // ErrorHandler is the global error handler signature.
 type ErrorHandler func(c Context, err error)
 
-// DefaultErrorHandler checks for HTTPError and responds with JSON.
+// DefaultErrorHandler checks for HTTPError (including wrapped ones, via
+// errors.As) and responds with JSON.
 // Output: {"error": {"code": 422, "message": "...", "errors": [...]}}
+//
+// Non-HTTPError errors are logged server-side and answered with a generic
+// 500 message so internal details never leak to clients.
 func DefaultErrorHandler(c Context, err error) {
 	if err == nil {
 		return
 	}
-	httpErr, ok := err.(*HTTPError)
-	if !ok {
-		httpErr = ErrInternalServer(err.Error())
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		Log().Error("unhandled error", F("error", err.Error()))
+		httpErr = ErrInternalServer("Internal Server Error")
 	}
 
 	body := map[string]interface{}{
@@ -132,9 +138,10 @@ func ProblemDetailErrorHandler(c Context, err error) {
 	if err == nil {
 		return
 	}
-	httpErr, ok := err.(*HTTPError)
-	if !ok {
-		httpErr = ErrInternalServer(err.Error())
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		Log().Error("unhandled error", F("error", err.Error()))
+		httpErr = ErrInternalServer("Internal Server Error")
 	}
 
 	title := statusTitles[httpErr.Code]

@@ -1,4 +1,7 @@
-// Package di provides dependency injection and application bootstrapping for NestGo.
+// Package di provides dependency injection and application bootstrapping for
+// NestGo, the NestJS-style web framework for Go.
+//
+// Full documentation: https://ashrafali23.github.io/nestgo/dependency-injection.html
 //
 // It uses [go.uber.org/fx] under the hood but exposes a simple API:
 //

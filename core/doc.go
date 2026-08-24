@@ -1,4 +1,7 @@
-// Package core defines the interfaces and types for the NestGo framework.
+// Package core defines the interfaces and types for NestGo, a NestJS-inspired
+// web framework for Go with guards, interceptors, pipes, and typed handlers.
+//
+// Full documentation: https://ashrafali23.github.io/nestgo/
 //
 // It has ZERO external dependencies. Your app code imports only this package
 // plus one adapter. Adapters (Gin, Fiber) implement [Server], [Router], and

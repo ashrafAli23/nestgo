@@ -34,7 +34,11 @@ func DefaultETagConfig() ETagConfig {
 //   - After the handler runs, the middleware reads the response body.
 //   - It computes a SHA-256 hash of the body and sets it as the ETag header.
 //   - If the request includes an If-None-Match header that matches the ETag,
-//     a 304 Not Modified response is returned with no body.
+//     a 304 Not Modified response is returned with no body — provided the
+//     adapter context implements [core.ResponseResetter] so the buffered
+//     response can be discarded before it reaches the wire. On adapters
+//     without that capability, only the ETag header is set and the full
+//     response is sent (never a superfluous status rewrite).
 //
 // This saves bandwidth on read-heavy APIs — clients cache responses and only
 // download the body when it has actually changed.
@@ -99,7 +103,16 @@ func ETag(config ...ETagConfig) core.MiddlewareFunc {
 			// Check If-None-Match
 			ifNoneMatch := c.GetHeader("If-None-Match")
 			if ifNoneMatch != "" && ifNoneMatch == etag {
-				return c.NoContent(http.StatusNotModified)
+				// Rewriting the buffered 200 into a 304 requires the adapter
+				// to discard the not-yet-sent response first; otherwise the
+				// status change would be a superfluous WriteHeader on top of
+				// an already-committed body. Adapters without ResponseResetter
+				// get the ETag header only (no 304 rewrite).
+				if rr, ok := c.(core.ResponseResetter); ok {
+					rr.ResetResponse()
+					c.SetHeader("ETag", etag)
+					return c.NoContent(http.StatusNotModified)
+				}
 			}
 
 			return nil

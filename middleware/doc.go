@@ -1,4 +1,7 @@
-// Package middleware provides production-ready HTTP middleware for NestGo.
+// Package middleware provides production-ready HTTP middleware for NestGo,
+// the NestJS-style web framework for Go.
+//
+// Full documentation: https://ashrafali23.github.io/nestgo/middleware.html
 //
 // Every middleware follows the same pattern:
 //   - Config struct with sensible defaults
@@ -9,13 +12,19 @@
 // # Available Middleware
 //
 //   - [Recovery] — panic recovery (register first)
+//   - [Logger] — request logging (method, path, status, duration, IP)
 //   - [CORS] — Cross-Origin Resource Sharing
 //   - [Helmet] — OWASP security headers
 //   - [RateLimit] — per-key rate limiting with sharded storage
 //   - [RequestID] — unique request ID per request
+//   - [Tracing] — W3C traceparent propagation (trace_id / span_id)
 //   - [Timeout] — request execution deadline
 //   - [CSRF] — Cross-Site Request Forgery protection
 //   - [Compress] / [GzipJSON] — gzip response compression
+//   - [ETag] — SHA-256 ETags + If-None-Match → 304 Not Modified
+//   - [Idempotency] — replay-safe mutations keyed by Idempotency-Key
+//   - [BodyLimit] — per-route request body size limit
+//   - [Upload] — file upload validation (size, MIME sniffing, extension)
 //
 // # Usage
 //

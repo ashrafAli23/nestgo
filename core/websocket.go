@@ -55,9 +55,5 @@ func IsWebSocketRequest(c Context) bool {
 		return false
 	}
 	// Verify required headers for a valid WebSocket upgrade
-	connection := c.GetHeader("Connection")
-	if connection == "" {
-		return false
-	}
-	return true
+	return c.GetHeader("Connection") != ""
 }

@@ -18,6 +18,16 @@ type Config struct {
 	DisableLogger bool         `json:"disable_logger" yaml:"disable_logger"`
 	ErrorHandler  ErrorHandler `json:"-" yaml:"-"`
 
+	// ReadHeaderTimeout is the max duration (seconds) for reading request
+	// headers. Protects against slowloris attacks. Default: 10.
+	ReadHeaderTimeout int `json:"read_header_timeout" yaml:"read_header_timeout"`
+	// IdleTimeout is the max duration (seconds) an idle keep-alive
+	// connection stays open. Default: 60.
+	IdleTimeout int `json:"idle_timeout" yaml:"idle_timeout"`
+	// MaxHeaderBytes limits the size of request headers in bytes.
+	// Default: 1 MB (http.DefaultMaxHeaderBytes).
+	MaxHeaderBytes int `json:"max_header_bytes" yaml:"max_header_bytes"`
+
 	// TLS enables HTTPS. Both CertFile and KeyFile must be set.
 	TLSCertFile string `json:"tls_cert_file" yaml:"tls_cert_file"`
 	TLSKeyFile  string `json:"tls_key_file" yaml:"tls_key_file"`
@@ -39,8 +49,11 @@ type Config struct {
 	ValidateFunc func(v interface{}) error `json:"-" yaml:"-"`
 
 	// RequestTimeout is the max duration for handler execution.
-	// If set, a timeout middleware is applied globally.
-	// Default: 0 (no timeout). Set to e.g. 30*time.Second for production.
+	// When > 0, di.NewApp applies the Timeout middleware globally: the
+	// request context gets a deadline, and a 504 is returned when it fires
+	// before anything was written. Long-lived routes (SSE, streaming)
+	// should leave this 0 and register middleware.Timeout with a SkipFunc
+	// instead. Default: 0 (no timeout).
 	RequestTimeout time.Duration `json:"-" yaml:"-"`
 
 	// Versioning configures API versioning strategy.
@@ -67,13 +80,16 @@ type Config struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		AppName:      "NestGo App",
-		Addr:         ":8080",
-		Adapter:      "gin",
-		BodyLimit:    4 * 1024 * 1024,
-		ReadTimeout:  10,
-		WriteTimeout: 10,
-		Debug:        false,
-		ErrorHandler: DefaultErrorHandler,
+		AppName:           "NestGo App",
+		Addr:              ":8080",
+		Adapter:           "gin",
+		BodyLimit:         4 * 1024 * 1024,
+		ReadTimeout:       10,
+		WriteTimeout:      10,
+		ReadHeaderTimeout: 10,
+		IdleTimeout:       60,
+		MaxHeaderBytes:    1 << 20,
+		Debug:             false,
+		ErrorHandler:      DefaultErrorHandler,
 	}
 }

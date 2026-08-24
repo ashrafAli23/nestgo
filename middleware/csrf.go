@@ -29,7 +29,14 @@ type CSRFConfig struct {
 	// CookieDomain is the domain for the CSRF cookie. Default: "" (current domain).
 	CookieDomain string
 	// CookieSecure sets the Secure flag on the cookie. Default: false.
+	// Set this to true in production (HTTPS) deployments — without it the
+	// token cookie can be planted/overwritten by a plaintext-HTTP MITM.
 	CookieSecure bool
+	// SameSite sets the SameSite attribute on the CSRF cookie:
+	// "Lax", "Strict", or "None". Default: "Lax".
+	// Applied when the adapter context implements core.SameSiteCookieSetter;
+	// otherwise the cookie is set without a SameSite attribute.
+	SameSite string
 	// CookieHTTPOnly sets the HttpOnly flag on the cookie. Default: true.
 	CookieHTTPOnly bool
 	// CookieMaxAge is the max age for the cookie in seconds. Default: 86400 (24h).
@@ -56,6 +63,7 @@ func DefaultCSRFConfig() CSRFConfig {
 		CookieSecure:   false,
 		CookieHTTPOnly: true,
 		CookieMaxAge:   86400,
+		SameSite:       "Lax",
 	}
 }
 
@@ -67,6 +75,11 @@ func DefaultCSRFConfig() CSRFConfig {
 //   - For unsafe methods (POST, PUT, PATCH, DELETE), the middleware checks
 //     that the token in the header (or form field) matches the cookie.
 //   - Safe methods (GET, HEAD, OPTIONS, TRACE) are always allowed through.
+//
+// The cookie is written with SameSite=Lax by default (when the adapter
+// supports it). In production, always set CookieSecure: true — the
+// double-submit defense depends on attackers being unable to plant the
+// cookie, and a non-Secure cookie can be set by a plaintext-HTTP MITM.
 //
 // Usage:
 //
@@ -109,6 +122,9 @@ func CSRF(config ...CSRFConfig) core.MiddlewareFunc {
 	if cfg.CookieMaxAge == 0 {
 		cfg.CookieMaxAge = 86400
 	}
+	if cfg.SameSite == "" {
+		cfg.SameSite = "Lax"
+	}
 	if cfg.ErrorHandler == nil {
 		cfg.ErrorHandler = func(c core.Context) error {
 			return core.NewHTTPError(403, "CSRF token mismatch")
@@ -150,11 +166,23 @@ func CSRF(config ...CSRFConfig) core.MiddlewareFunc {
 				if err != nil {
 					return core.NewHTTPError(500, "failed to generate CSRF token")
 				}
-				c.SetCookie(
-					cfg.CookieName, token, cfg.CookieMaxAge,
-					cfg.CookiePath, cfg.CookieDomain,
-					cfg.CookieSecure, cfg.CookieHTTPOnly,
-				)
+				// Prefer setting the cookie with an explicit SameSite
+				// attribute (default Lax) when the adapter supports it;
+				// fall back to the plain SetCookie otherwise.
+				if ss, ok := c.(core.SameSiteCookieSetter); ok {
+					ss.SetCookieSameSite(
+						cfg.CookieName, token, cfg.CookieMaxAge,
+						cfg.CookiePath, cfg.CookieDomain,
+						cfg.CookieSecure, cfg.CookieHTTPOnly,
+						cfg.SameSite,
+					)
+				} else {
+					c.SetCookie(
+						cfg.CookieName, token, cfg.CookieMaxAge,
+						cfg.CookiePath, cfg.CookieDomain,
+						cfg.CookieSecure, cfg.CookieHTTPOnly,
+					)
+				}
 			}
 
 			// Store token in context so handlers can access it (e.g. for templates)

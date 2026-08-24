@@ -1,6 +1,9 @@
 package core
 
-import "context"
+import (
+	"context"
+	"reflect"
+)
 
 // ─── Handler Builder ────────────────────────────────────────────────────────
 //
@@ -151,6 +154,32 @@ func RCtx() Extractor[context.Context] {
 	}
 }
 
+// ─── Result Response Helper ─────────────────────────────────────────────────
+
+// isNilResult reports whether a handler result is nil — including a typed-nil
+// pointer/map/slice/interface stored inside the any value, which compares
+// non-equal to untyped nil (the classic Go interface gotcha).
+func isNilResult(result any) bool {
+	if result == nil {
+		return true
+	}
+	v := reflect.ValueOf(result)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Interface, reflect.Chan, reflect.Func:
+		return v.IsNil()
+	}
+	return false
+}
+
+// respondResult sends 204 No Content for nil results (typed nils included)
+// and 200 JSON otherwise. Shared by all Handle variants.
+func respondResult(c Context, result any) error {
+	if isNilResult(result) {
+		return c.NoContent(204)
+	}
+	return c.JSON(200, result)
+}
+
 // ─── Handle: 1 extractor ────────────────────────────────────────────────────
 
 // Handle1 builds a HandlerFunc from 1 extractor + a typed handler function.
@@ -173,10 +202,7 @@ func Handle1[A any](
 		if err != nil {
 			return err
 		}
-		if result == nil {
-			return c.NoContent(204)
-		}
-		return c.JSON(200, result)
+		return respondResult(c, result)
 	}
 }
 
@@ -211,10 +237,7 @@ func Handle2[A any, B any](
 		if err != nil {
 			return err
 		}
-		if result == nil {
-			return c.NoContent(204)
-		}
-		return c.JSON(200, result)
+		return respondResult(c, result)
 	}
 }
 
@@ -251,10 +274,7 @@ func Handle3[A any, B any, C any](
 		if err != nil {
 			return err
 		}
-		if result == nil {
-			return c.NoContent(204)
-		}
-		return c.JSON(200, result)
+		return respondResult(c, result)
 	}
 }
 
@@ -288,10 +308,7 @@ func Handle4[A any, B any, C any, D any](
 		if err != nil {
 			return err
 		}
-		if result == nil {
-			return c.NoContent(204)
-		}
-		return c.JSON(200, result)
+		return respondResult(c, result)
 	}
 }
 

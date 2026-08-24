@@ -4,6 +4,8 @@ Thank you for your interest in contributing to NestGo! This guide will help you 
 
 ## Development Setup
 
+Requires Go 1.25.14 or later.
+
 ```bash
 git clone https://github.com/ashrafAli23/nestgo.git
 cd nestgo

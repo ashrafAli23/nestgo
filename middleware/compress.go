@@ -5,9 +5,39 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"strings"
+	"sync"
 
 	core "github.com/ashrafAli23/nestgo/core"
 )
+
+// gzipWriterPools pools *gzip.Writer per compression level so the flate
+// compressor state (several hundred KB of window/hash tables) is reused
+// across responses instead of allocated per call — the canonical Go gzip
+// performance trap. Valid levels are -2 (HuffmanOnly) through 9
+// (BestCompression); index = level + 2.
+var gzipWriterPools [gzip.BestCompression - gzip.HuffmanOnly + 1]sync.Pool
+
+// getPooledGzipWriter returns a gzip writer for the given level, reset to
+// write into buf. Returns an error for invalid levels.
+func getPooledGzipWriter(buf *bytes.Buffer, level int) (*gzip.Writer, error) {
+	if level < gzip.HuffmanOnly || level > gzip.BestCompression {
+		return gzip.NewWriterLevel(buf, level) // returns the descriptive error
+	}
+	if w, ok := gzipWriterPools[level-gzip.HuffmanOnly].Get().(*gzip.Writer); ok {
+		w.Reset(buf)
+		return w, nil
+	}
+	return gzip.NewWriterLevel(buf, level)
+}
+
+// putPooledGzipWriter returns a writer to its level's pool.
+// Only call after a successful Close (the writer must not hold buffered data).
+func putPooledGzipWriter(w *gzip.Writer, level int) {
+	if level < gzip.HuffmanOnly || level > gzip.BestCompression {
+		return
+	}
+	gzipWriterPools[level-gzip.HuffmanOnly].Put(w)
+}
 
 // CompressConfig holds compression configuration.
 type CompressConfig struct {
@@ -110,15 +140,17 @@ func GzipJSON(c core.Context, status int, data interface{}) error {
 		return c.SendBytes(status, jsonBytes)
 	}
 
-	// Compress
+	// Compress using a pooled writer — reuses the flate compressor state
+	// instead of allocating it per response.
 	var buf bytes.Buffer
-	writer, err := gzip.NewWriterLevel(&buf, level)
+	writer, err := getPooledGzipWriter(&buf, level)
 	if err != nil {
 		// Fallback to uncompressed
 		c.SetHeader("Content-Type", "application/json")
 		return c.SendBytes(status, jsonBytes)
 	}
 	if _, err = writer.Write(jsonBytes); err != nil {
+		// Writer state is suspect after a failed write — do not pool it.
 		c.SetHeader("Content-Type", "application/json")
 		return c.SendBytes(status, jsonBytes)
 	}
@@ -126,6 +158,7 @@ func GzipJSON(c core.Context, status int, data interface{}) error {
 		c.SetHeader("Content-Type", "application/json")
 		return c.SendBytes(status, jsonBytes)
 	}
+	putPooledGzipWriter(writer, level)
 
 	c.SetHeader("Content-Encoding", "gzip")
 	c.SetHeader("Content-Type", "application/json")

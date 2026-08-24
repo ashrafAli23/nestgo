@@ -30,11 +30,23 @@ func DefaultTimeoutConfig() TimeoutConfig {
 	}
 }
 
-// Timeout returns a middleware that enforces a maximum handler execution time.
-// If the handler does not complete within the timeout, a 504 error is returned.
+// Timeout returns a middleware that propagates a request deadline.
 //
-// Uses time.NewTimer instead of time.After to properly stop and reclaim the
-// timer when the handler completes before the deadline.
+// It sets a deadline on the request context so that all downstream,
+// context-aware I/O (database queries, HTTP clients, gRPC calls) is
+// cancelled when the timeout elapses; if the deadline fired and nothing
+// was written yet, a 504 error is returned.
+//
+// IMPORTANT — this is deadline PROPAGATION, not forced cancellation:
+// a handler that ignores its context (a CPU-bound loop, a blocking call
+// into non-context-aware code, waiting on a mutex/channel) cannot be
+// interrupted by this middleware. Such a handler runs to completion and
+// holds its goroutine for the full duration; configure the server's
+// WriteTimeout as the hard backstop. Only handlers whose blocking work
+// honors c.RequestCtx() are actually bounded by this middleware.
+//
+// If the handler completes and a response has already been written, the
+// middleware never rewrites it to a 504 — the original response stands.
 //
 // Usage:
 //
@@ -91,14 +103,13 @@ func Timeout(config ...TimeoutConfig) core.MiddlewareFunc {
 
 			err := next(c)
 
-			// If the handler returned an error and the deadline was
-			// exceeded, replace the error with a clean timeout response.
-			if err != nil && ctx.Err() == context.DeadlineExceeded {
-				return timeoutErr
-			}
-			// If the handler succeeded but the deadline fired during
-			// response writing, still report the timeout.
-			if err == nil && ctx.Err() == context.DeadlineExceeded {
+			// Substitute the 504 only when the deadline fired AND no
+			// response has been written yet. Never write a 504 on top of
+			// an already-committed response (that would be a superfluous
+			// WriteHeader plus a corrupted body), and never mask the
+			// handler's real error/response for a request that merely
+			// finished slightly late.
+			if ctx.Err() == context.DeadlineExceeded && c.ResponseStatus() == 0 {
 				return timeoutErr
 			}
 			return err

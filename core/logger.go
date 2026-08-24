@@ -3,6 +3,9 @@ package core
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -51,37 +54,66 @@ func (l *defaultLogger) Error(msg string, fields ...Field) {
 }
 
 func (l *defaultLogger) log(level, msg string, fields []Field) {
-	ts := time.Now().Format("2006-01-02T15:04:05.000Z07:00")
-	if len(fields) == 0 {
-		fmt.Fprintf(os.Stderr, "[%s] %s %s\n", ts, level, msg)
-		return
-	}
-	fieldStr := ""
+	var b strings.Builder
+	b.Grow(48 + len(msg) + 16*len(fields))
+	b.WriteByte('[')
+	b.WriteString(time.Now().Format("2006-01-02T15:04:05.000Z07:00"))
+	b.WriteString("] ")
+	b.WriteString(level)
+	b.WriteByte(' ')
+	b.WriteString(msg)
 	for _, f := range fields {
-		fieldStr += fmt.Sprintf(" %s=%v", f.Key, f.Value)
+		b.WriteByte(' ')
+		b.WriteString(f.Key)
+		b.WriteByte('=')
+		switch v := f.Value.(type) {
+		case string:
+			b.WriteString(v)
+		case int:
+			b.WriteString(strconv.Itoa(v))
+		case int64:
+			b.WriteString(strconv.FormatInt(v, 10))
+		case bool:
+			b.WriteString(strconv.FormatBool(v))
+		case time.Duration:
+			b.WriteString(v.String())
+		case float64:
+			b.WriteString(strconv.FormatFloat(v, 'g', -1, 64))
+		default:
+			fmt.Fprintf(&b, "%v", v)
+		}
 	}
-	fmt.Fprintf(os.Stderr, "[%s] %s %s%s\n", ts, level, msg, fieldStr)
+	b.WriteByte('\n')
+	_, _ = os.Stderr.WriteString(b.String())
 }
 
 // ─── Global Logger ──────────────────────────────────────────────────────────
 
-var globalLogger Logger = &defaultLogger{}
+// globalLogger holds the current Logger behind an atomic pointer so that
+// SetLogger and Log are safe to call concurrently (e.g. swapping the logger
+// from a lifecycle hook while the server goroutines are already logging).
+var globalLogger atomic.Pointer[Logger]
 
-// SetLogger replaces the global logger.
-// Call this in main() before starting the server.
+func init() {
+	var l Logger = &defaultLogger{}
+	globalLogger.Store(&l)
+}
+
+// SetLogger replaces the global logger. Safe for concurrent use — it may be
+// called at any time, including after the server has started.
 //
 //	core.SetLogger(myZerologAdapter)
 func SetLogger(l Logger) {
 	if l != nil {
-		globalLogger = l
+		globalLogger.Store(&l)
 	}
 }
 
-// Log returns the global logger instance.
+// Log returns the global logger instance. Safe for concurrent use.
 //
 //	core.Log().Info("server started", core.F("addr", ":3000"))
 func Log() Logger {
-	return globalLogger
+	return *globalLogger.Load()
 }
 
 // ─── Adapter Helpers ────────────────────────────────────────────────────────

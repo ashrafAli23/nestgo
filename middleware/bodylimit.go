@@ -18,6 +18,13 @@ type BodyLimitConfig struct {
 // BodyLimit returns a middleware that enforces a maximum request body size.
 // Use this per-route to override the global Config.BodyLimit.
 //
+// Enforcement is two-phase: a declared Content-Length above the limit is
+// rejected immediately without reading the body (fast path), and the actual
+// body bytes are then read and measured, so a request using
+// Transfer-Encoding: chunked (no Content-Length) or a lying Content-Length
+// cannot bypass the limit. Adapters cache the body, so handlers can still
+// call c.Body()/c.Bind() normally afterwards.
+//
 // Usage:
 //
 //	// Allow 100MB for uploads
@@ -53,6 +60,20 @@ func BodyLimit(config ...BodyLimitConfig) core.MiddlewareFunc {
 					return core.NewHTTPError(413, cfg.Message)
 				}
 			}
+
+			// Enforce against the actual bytes read, not just the header:
+			// chunked requests have no Content-Length, and the header can lie.
+			// Adapters cache the body, so this read does not break later
+			// c.Body()/c.Bind() calls in the handler.
+			body, err := c.Body()
+			if err != nil {
+				return core.ErrBadRequest("failed to read request body")
+			}
+			if int64(len(body)) > cfg.MaxBytes {
+				c.SetHeader("X-Body-Limit", maxStr)
+				return core.NewHTTPError(413, cfg.Message)
+			}
+
 			return next(c)
 		}
 	}

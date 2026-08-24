@@ -1,10 +1,8 @@
 <h1 align="center">NestGo</h1>
 
 <p align="center">
-  NestGo is a powerful and flexible web framework for Go (Golang) designed for building scalable and maintainable server-side applications. Inspired by <ahref="https://nestjs.com" title="Visit NestJS official website">NestJS</a>
-, NestGo stays true to Go’s philosophy of simplicity, performance, and explicitness while offering a modular architecture, dependency injection, and an adapter-based design. It is ideal for building REST APIs, microservices, and production-ready backend systems.
+  NestGo is a powerful and flexible web framework for Go (Golang) designed for building scalable and maintainable server-side applications. Inspired by <a href="https://nestjs.com" title="Visit NestJS official website">NestJS</a>, NestGo stays true to Go’s philosophy of simplicity, performance, and explicitness while offering a modular architecture, dependency injection, and an adapter-based design. It is ideal for building REST APIs, microservices, and production-ready backend systems.
 </p>
-
 
 <p align="center">
   <a href="https://pkg.go.dev/github.com/ashrafAli23/nestgo"><img src="https://pkg.go.dev/badge/github.com/ashrafAli23/nestgo.svg" alt="Go Reference"></a>
@@ -15,6 +13,8 @@
 ---
 
 NestGo brings the best ideas from [NestJS](https://nestjs.com) to Go: **Guards**, **Interceptors**, **Pipes**, **Exception Filters**, **Dependency Injection**, and a clean **Controller** pattern. Write your handlers once, swap HTTP engines (Gin or Fiber) by changing one line.
+
+> **📚 Documentation:** full guides, middleware reference, production checklist, FAQ, and a [NestGo vs NestJS](https://ashrafali23.github.io/nestgo/nestgo-vs-nestjs.html) comparison live at **<https://ashrafali23.github.io/nestgo/>**
 
 ## Features
 
@@ -46,6 +46,8 @@ NestGo brings the best ideas from [NestJS](https://nestjs.com) to Go: **Guards**
 - **Structured logger** — plug in zerolog, slog, zap, or any logger; used throughout framework internals
 
 ## Install
+
+Requires **Go 1.25.14 or later** (older 1.25.x toolchains are upgraded automatically via the `go` directive; the patch level matters — it includes Go standard-library security fixes).
 
 ```bash
 go get github.com/ashrafAli23/nestgo
@@ -141,7 +143,7 @@ func main() {
 }
 ```
 
-```
+```text
 GET  /api/users          → List users
 GET  /api/users/:id      → Get user by ID
 POST /api/users          → Create user (201)
@@ -149,7 +151,7 @@ POST /api/users          → Create user (201)
 
 ## Architecture
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                     Your App (main.go)                      │
 │  config + adapter + modules → di.NewApp() → app.Run()       │
@@ -446,6 +448,8 @@ r.POST("/upload", handler, middleware.Timeout(middleware.TimeoutConfig{
 }))
 ```
 
+**Ordering rule:** adapters compose the middleware chain into a single native handler per route at registration time, so middleware added via `Use()` **after** a route is registered does not apply to that route. Register global middleware before routes — `di.NewApp` registers global middleware before controllers, so DI-based apps get this for free. In exchange, handler errors propagate through the whole chain (exception filters and interceptors see them) and the error handler runs exactly once.
+
 ### Request Logger
 
 Built-in request logging with response status, duration, and client IP:
@@ -595,7 +599,7 @@ All handlers, middleware, guards, interceptors, pipes, and filters work identica
 
 ## Context Safety
 
-Both adapters pool contexts. If passing to a goroutine, **always clone**:
+Both adapters recycle per-request data after the handler returns. If passing to a goroutine, **always clone**:
 
 ```go
 // WRONG — context is recycled after handler returns:
@@ -609,31 +613,34 @@ go func(ctx core.Context) { doWork(ctx) }(c.Clone())
 
 NestGo applies optimizations automatically:
 
-- **Context pooling** — zero alloc per request for context structs
+- **Lean contexts** — Gin pools context structs; Fiber allocates one tiny per-request wrapper so stale references panic deterministically
 - **Sharded rate limiter** — 32 shards reduce lock contention
 - **Pre-computed headers** — CORS, Helmet strings built once at init
-- **Pooled buffers** — token generation, stack traces, body cache
-- **Atomic guards** — Fiber released-flag uses atomic.Bool, not mutex
+- **Pooled buffers** — token generation, stack traces, gzip writers
+- **Atomic guards** — use-after-release flags on both adapters use atomic.Bool, not mutex
 - **Reusable timers** — Timeout middleware uses stoppable timers
 
 ## Project Structure
 
-```
+```text
 nestgo/
 ├── core/           # Interfaces & types (zero deps)
 │   ├── server.go, router.go, context.go
 │   ├── guard.go, interceptor.go, pipe.go, filter.go
-│   ├── handle.go, bind.go, config.go, errors.go
+│   ├── handle.go, handler.go, bind.go, config.go, errors.go
 │   ├── sse.go, websocket.go, versioning.go
 │   ├── lifecycle.go, logger.go, meta.go, route.go
 │   └── example_test.go
 ├── di/             # DI container (uber/fx)
 │   ├── container.go
-│   └── lifecycle.go
+│   ├── lifecycle.go
+│   └── health.go
 ├── middleware/     # HTTP middleware (stdlib only)
 │   ├── cors.go, helmet.go, ratelimit.go
 │   ├── requestid.go, timeout.go, csrf.go
-│   ├── recovery.go, compress.go
+│   ├── recovery.go, compress.go, bodylimit.go
+│   ├── etag.go, idempotency.go, upload.go
+│   ├── tracing.go, logger.go
 │   └── doc.go
 ├── go.mod
 └── README.md
