@@ -93,7 +93,11 @@ func (c *UserController) RegisterRoutes(r core.Router) {
 }
 
 func (c *UserController) List(search string) (any, error) {
-    return []map[string]any{{"name": "John"}, {"name": "Jane"}}, nil
+    users := []map[string]any{
+        {"name": "John"},
+        {"name": "Jane"},
+    }
+    return users, nil
 }
 
 func (c *UserController) GetByID(ctx context.Context, id int64) (any, error) {
