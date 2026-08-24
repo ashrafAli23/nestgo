@@ -51,5 +51,6 @@ func allChecks() []check {
 	all = append(all, contextChecks...)
 	all = append(all, streamingChecks...)
 	all = append(all, limitChecks...)
+	all = append(all, lifecycleChecks...)
 	return all
 }
