@@ -21,6 +21,7 @@ nestgo/
 ├── core/           # Interfaces & types (ZERO external deps)
 ├── di/             # DI container (depends on uber/fx)
 ├── middleware/     # HTTP middleware (depends on core/ only)
+├── conformance/    # Adapter conformance suite (depends on core/ only)
 ├── go.mod
 └── README.md
 ```
@@ -102,7 +103,16 @@ Adapters live in separate repositories:
 2. Implement `core.Server` (which embeds `core.Router`)
 3. Implement `core.Context`
 4. Export `func New(config *core.Config) core.Server`
-5. Users swap by changing one line: `di.NewApp(config, echoadapter.New, ...)`
+5. Run the conformance suite (`conformance.Run`) from your adapter's tests — it must pass, or skip a check with a documented reason:
+   ```go
+   func TestConformance(t *testing.T) {
+       conformance.Run(t, func(cfg *core.Config) core.Server {
+           return echoadapter.New(cfg)
+       })
+   }
+   ```
+   Skips (`conformance.Options{Skip: map[string]string{...}}`) are for genuine platform gaps only, never to hide a bug. See https://ashrafali23.github.io/nestgo/writing-an-adapter.html
+6. Users swap by changing one line: `di.NewApp(config, echoadapter.New, ...)`
 
 ## Code Style
 

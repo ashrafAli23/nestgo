@@ -46,6 +46,10 @@ app := di.NewApp(config, fiberadapter.New,
 
 Everything else — controllers, guards, interceptors, pipes, filters, middleware — runs unchanged on both adapters.
 
+### Conformance: both adapters prove the same contract
+
+Parity is verified, not assumed. The `nestgo` module ships an adapter conformance suite — `conformance.Run(t, factory)` — of 22 named behavioral checks covering routing, request and response semantics, middleware composition, error mapping, context safety, streaming, body limits, and graceful shutdown. Both the Gin adapter and the Fiber adapter run it in their own test suites and pass every check under the race detector, with no skips. If you are building a third adapter, [Writing an Adapter](writing-an-adapter.html) explains the contract and how to run the suite.
+
 ## How to install each adapter
 
 The adapters live in separate Go modules so your build only pulls in the engine you actually use.
@@ -129,7 +133,7 @@ server.POST("/orders", func(c core.Context) error {
 })
 ```
 
-The adapter also wraps Gin's response writer in a single buffered response recorder shared by the whole middleware chain: `c.ResponseBody()` returns what the handler wrote (useful in interceptors for response logging), headers can still be changed after the handler runs, and the buffered response is flushed to the client exactly once. `SendStream`, `SendFile`, and `Download` bypass the buffer and stream directly with a flush per chunk, so SSE and large downloads never accumulate in memory (`ResponseBody()` returns nil once a response has been streamed).
+The adapter also wraps Gin's response writer in a single buffered response recorder shared by the whole middleware chain: `c.ResponseBody()` returns a copy of what the handler wrote (useful in interceptors for response logging — because it is a copy, a body kept by a cache such as the Idempotency middleware can never be overwritten when the pooled recorder serves a later request), headers can still be changed after the handler runs, and the buffered response is flushed to the client exactly once. `SendStream`, `SendFile`, and `Download` bypass the buffer and stream directly with a flush per chunk, so SSE and large downloads never accumulate in memory (`ResponseBody()` returns nil once a response has been streamed). `SendStream` flushes the status and headers to the wire *before* it reads the first chunk, so a client that waits for headers before producing data — every browser `EventSource` — never deadlocks.
 
 ### Clone: a fully detached snapshot
 
@@ -173,7 +177,15 @@ Use this sparingly — every `Underlying()` call is code that will not survive a
 
 The Fiber adapter (`package fiberadapter`) bridges NestGo to [Fiber v3](https://gofiber.io), which is built on `fasthttp` rather than `net/http`.
 
-`fiberadapter.New(config)` maps `core.Config` onto `fiber.Config`: `AppName`, `BodyLimit`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout` are applied directly (`ReadHeaderTimeout` and `MaxHeaderBytes` have no Fiber v3 equivalent and are not mapped), your `config.ErrorHandler` (or `core.DefaultErrorHandler`) becomes Fiber's error handler, and `config.Debug` controls the startup banner and route printing. The adapter installs panic recovery at two levels — its own recover around composed handlers and middleware, plus Fiber's recover middleware for native handlers like static files — so a panicking handler becomes a logged 500 instead of killing the process. Shutdown uses Fiber's `ShutdownWithContext`.
+`fiberadapter.New(config)` maps `core.Config` onto `fiber.Config`: `AppName`, `BodyLimit`, `ReadTimeout`, `WriteTimeout`, and `IdleTimeout` are applied directly (`ReadHeaderTimeout` and `MaxHeaderBytes` have no Fiber v3 equivalent and are not mapped), your `config.ErrorHandler` (or `core.DefaultErrorHandler`) becomes Fiber's error handler (with Fiber's own errors translated first — see below), and `config.Debug` controls the startup banner and route printing. The adapter installs panic recovery at two levels — its own recover around composed handlers and middleware, plus Fiber's recover middleware for native handlers like static files — so a panicking handler becomes a logged 500 instead of killing the process. Shutdown uses Fiber's `ShutdownWithContext`.
+
+### Errors raised by Fiber itself keep their status
+
+Fiber and fasthttp raise their own `*fiber.Error` values for transport-level conditions: an oversized body (413 from `fiber.Config.BodyLimit`), an unmatched route (404), or a wrong method (405). The adapter translates any `*fiber.Error` into a `core.HTTPError` with the same code and message before it reaches the error handler — both in Fiber's app-level error handler and in the per-route error dispatch — so `core.DefaultErrorHandler` (or your own `config.ErrorHandler`) answers with the real status instead of genericizing it into a 500. Errors that are not a `*fiber.Error` pass through unchanged, so the security rule "unknown, non-HTTP errors become a generic 500" still holds. One consequence: a handler that returns a hand-rolled `fiber.NewError(code, msg)` now surfaces `msg` to the client with that code. Prefer `core.NewHTTPError` in handlers, and treat a raw Fiber error's message as client-visible.
+
+### Streaming and ResponseBody()
+
+`SendStream` sets fasthttp's `ImmediateHeaderFlush` on the response, so the status and headers reach the client as soon as streaming starts rather than waiting for the first body chunk — without it, an SSE client that waits for headers before sending data would deadlock. Because fasthttp's `Response.Body()` *drains* a body stream when one is set, `ResponseBody()` returns `nil` for a streamed response instead of touching the stream — the same contract as the Gin adapter. An error returned after `SendStream` has begun is logged rather than dispatched, and never consumes the stream.
 
 ### Per-request contexts and use-after-release protection
 
@@ -223,6 +235,8 @@ server.GET("/raw", func(c core.Context) error {
 ```
 
 A cloned snapshot's `Underlying()` returns nil — the original `fiber.Ctx` is already recycled.
+
+`RequestCtx()` on the Fiber adapter returns a small wrapper around fasthttp's request context rather than the `*fasthttp.RequestCtx` itself. The wrapper captures the `Done()` channel once when the request starts, which keeps the cancellation signal identical (same channel, same close on shutdown) while avoiding a data race between goroutines that poll `Done()` and `Shutdown`. It is therefore **not** type-assertable to `*fasthttp.RequestCtx`. When you need the raw fasthttp context, go through the escape hatch: `c.Underlying().(fiber.Ctx).RequestCtx()`.
 
 ## Context safety in goroutines: always Clone
 
@@ -279,16 +293,16 @@ Handlers behave identically across adapters for the core API, with a few honest 
 | `Path()` | Matched route pattern via `FullPath()` | Matched route pattern via `Route().Path` |
 | `Body()` | Cached; repeatable; `Bind` still works after | Copied once into an adapter-owned cache; stable after the handler returns |
 | `Bind()` | `ShouldBind` — auto-detects Content-Type | `Bind().Body()` |
-| `ResponseBody()` | Buffered response recorder (nil once streamed) | Copy of Fiber's response buffer |
+| `ResponseBody()` | Copy of the buffered response recorder (nil once streamed) | Copy of Fiber's response buffer (nil once streamed) |
 | Config fields used | `Addr`, `BodyLimit`, `ReadTimeout`, `WriteTimeout`, `ReadHeaderTimeout`, `IdleTimeout`, `MaxHeaderBytes`, `Debug`, `DisableLogger`, `ErrorHandler` | `Addr`, `AppName`, `BodyLimit`, `ReadTimeout`, `WriteTimeout`, `IdleTimeout`, `Debug`, `ErrorHandler` |
 | `AppName` | Ignored | Applied to `fiber.Config.AppName` |
 | `ReadHeaderTimeout` / `MaxHeaderBytes` | Mapped onto the `http.Server` | Not supported — Fiber v3 exposes no equivalent |
 | `BodyLimit` | Enforced with `http.MaxBytesReader` → 413 | Enforced by Fiber via `fiber.Config.BodyLimit` → 413 |
 | Clone semantics | Detached snapshot (body copied; response calls write nowhere) | Read-only snapshot; `Cookie`/`FormValue` return `""`, `Bind`/response methods return errors |
-| Request cancellation | Per-request via `net/http` | Server-shutdown only — fasthttp cannot signal per-request client disconnects |
+| Request cancellation | Per-request via `net/http` | Server-shutdown only — fasthttp cannot signal per-request client disconnects; `RequestCtx()` is a wrapper, not a `*fasthttp.RequestCtx` |
 | Shutdown | `http.Server.Shutdown(ctx)` | `fiber.App.ShutdownWithContext(ctx)` |
 
-`FullURL()`, `QueryDefault()` (default only when the key is absent), `String()` (verbatim when no format values), and `SendBytes()` (defaults to `application/octet-stream`) behave identically on both adapters. If a difference here matters to your app (for example, needing `ReadHeaderTimeout` on Fiber), reach for `Underlying()` in one well-isolated place.
+`FullURL()`, `QueryDefault()` (default only when the key is absent), `String()` (verbatim when no format values), and `SendBytes()` (defaults to `application/octet-stream`) behave identically on both adapters — each is pinned by a named check in the conformance suite. If a difference here matters to your app (for example, needing `ReadHeaderTimeout` on Fiber), reach for `Underlying()` in one well-isolated place.
 
 Source for both adapters lives in the [NestGo repository](https://github.com/ashrafAli23/nestgo).
 
@@ -297,3 +311,4 @@ Source for both adapters lives in the [NestGo repository](https://github.com/ash
 - [Production Guide](production-guide.html) — every `core.Config` field the adapters consume.
 - [Type-Safe Handlers](type-safe-handlers.html) — typed extractors and handle builders over the `core.Context` API on either engine.
 - [Middleware](middleware.html) — adapter-agnostic middleware like Recovery, CORS, and RateLimit.
+- [Writing an Adapter](writing-an-adapter.html) — the contract rules and the 22-check conformance suite for building a third adapter.

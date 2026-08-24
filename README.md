@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://pkg.go.dev/github.com/ashrafAli23/nestgo"><img src="https://pkg.go.dev/badge/github.com/ashrafAli23/nestgo.svg" alt="Go Reference"></a>
   <a href="https://goreportcard.com/report/github.com/ashrafAli23/nestgo"><img src="https://goreportcard.com/badge/github.com/ashrafAli23/nestgo" alt="Go Report Card"></a>
+  <a href="https://github.com/ashrafAli23/nestgo/actions/workflows/ci.yml"><img src="https://github.com/ashrafAli23/nestgo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a>
 </p>
 
@@ -20,6 +21,7 @@ NestGo brings the best ideas from [NestJS](https://nestjs.com) to Go: **Guards**
 
 - **Zero-dep core** — interfaces only, no framework lock-in
 - **Adapter pattern** — swap Gin/Fiber without changing handlers
+- **Adapter conformance suite** — 22 behavioral checks any adapter runs to prove it implements the contract
 - **Dependency injection** — uber/fx powered, module-based
 - **Guards** — auth/RBAC checks before handlers run
 - **Interceptors** — before/after logic (logging, caching, timing)
@@ -642,6 +644,11 @@ nestgo/
 │   ├── etag.go, idempotency.go, upload.go
 │   ├── tracing.go, logger.go
 │   └── doc.go
+├── conformance/    # Adapter conformance suite (core + stdlib)
+│   ├── conformance.go, harness.go
+│   ├── routing.go, request.go, response.go
+│   ├── middleware.go, errors.go, contextsafety.go
+│   └── streaming.go, limits.go, lifecycle.go
 ├── go.mod
 └── README.md
 ```

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `conformance` package — a reusable behavioral test suite any adapter runs from its own tests via `conformance.Run(t, factory)`: 22 named checks, each a subtest against a real server on a free port, covering routing, request/response semantics, the middleware chain contract, error mapping and panic safety, clone/use-after-release safety, streaming and SSE, body limits, and graceful shutdown; `Options.Skip` records genuine platform gaps by check name. Imports only `core` + stdlib; nothing in `core/`, `di/`, or `middleware/` changed
+- `.github/workflows/ci.yml` — build, vet, race tests, and `govulncheck` on every push to `main` and pull request
+
+### Fixed
+
+- `go.sum`: added the two missing module-graph sums (`testify/go.mod`, `go.yaml.in/yaml/v3/go.mod`) so a plain `go build` outside the workspace no longer fails with "missing go.sum entry"
+
+---
+
 ## [1.4.0] - 2026-08-24
 
 ### Security

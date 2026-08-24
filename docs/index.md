@@ -60,7 +60,7 @@ app.Run()
 |---|---|---|
 | [Getting Started](getting-started.html) | [Guards](guards.html) · [Interceptors](interceptors.html) | [Production Guide](production-guide.html) |
 | [Controllers & Routing](controllers-and-routing.html) | [Pipes](pipes.html) · [Exception Filters](exception-filters.html) | [Middleware Reference](middleware.html) |
-| [Type-Safe Handlers](type-safe-handlers.html) | [Validation & Errors](validation-and-errors.html) | [Adapters: Gin & Fiber](adapters.html) |
+| [Type-Safe Handlers](type-safe-handlers.html) | [Validation & Errors](validation-and-errors.html) | [Adapters: Gin & Fiber](adapters.html) · [Writing an Adapter](writing-an-adapter.html) |
 | [Dependency Injection](dependency-injection.html) | [API Versioning](api-versioning.html) · [Server-Sent Events](server-sent-events.html) | [FAQ](faq.html) |
 
 Coming from TypeScript? Read [NestGo vs NestJS](nestgo-vs-nestjs.html) for a concept-by-concept mapping.
