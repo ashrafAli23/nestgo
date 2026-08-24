@@ -44,5 +44,6 @@ func Run(t *testing.T, f Factory, opts ...Options) {
 func allChecks() []check {
 	var all []check
 	all = append(all, routingChecks...)
+	all = append(all, requestChecks...)
 	return all
 }
