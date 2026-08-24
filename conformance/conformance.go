@@ -48,5 +48,6 @@ func allChecks() []check {
 	all = append(all, responseChecks...)
 	all = append(all, middlewareChecks...)
 	all = append(all, errorChecks...)
+	all = append(all, contextChecks...)
 	return all
 }
