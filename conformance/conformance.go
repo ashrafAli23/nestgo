@@ -9,7 +9,21 @@
 //	}
 package conformance
 
-import "testing"
+import (
+	"testing"
+
+	core "github.com/ashrafAli23/nestgo/core"
+)
+
+// silentLogger discards framework logs so a conformance run's output is
+// only the test result. Config.DisableLogger keeps its documented meaning
+// (the engine's request logger); this covers core.Log() calls.
+type silentLogger struct{}
+
+func (silentLogger) Debug(string, ...core.Field) {}
+func (silentLogger) Info(string, ...core.Field)  {}
+func (silentLogger) Warn(string, ...core.Field)  {}
+func (silentLogger) Error(string, ...core.Field) {}
 
 type check struct {
 	name string
@@ -30,6 +44,9 @@ func Run(t *testing.T, f Factory, opts ...Options) {
 	if len(opts) > 0 {
 		o = opts[0]
 	}
+	prev := core.Log()
+	core.SetLogger(silentLogger{})
+	t.Cleanup(func() { core.SetLogger(prev) })
 	for _, c := range allChecks() {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
