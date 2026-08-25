@@ -12,6 +12,7 @@ import (
 	"time"
 
 	core "github.com/ashrafAli23/nestgo/core"
+	"github.com/ashrafAli23/nestgo/internal/bootstrap"
 	"github.com/ashrafAli23/nestgo/middleware"
 	"go.uber.org/fx"
 )
@@ -46,46 +47,7 @@ func RegisterControllers(router core.Router, config *core.Config, reg Controller
 // registerControllers is the error-returning implementation used by CoreModule
 // so that invalid route configurations fail fx startup with a clear error.
 func registerControllers(router core.Router, config *core.Config, reg ControllerRegistration) error {
-	// For header/media-type versioning, routes of versioned controllers are
-	// collected and mounted as a single dispatch route per method+path.
-	// Registering each version directly with a guard is broken: gin panics on
-	// the duplicate path at startup, and fiber stops at the first version's
-	// guard (404) so later versions are unreachable.
-	var collector *versionCollector
-	if config.Versioning != nil &&
-		(config.Versioning.Strategy == core.HeaderVersioning || config.Versioning.Strategy == core.MediaTypeVersioning) {
-		collector = newVersionCollector(*config.Versioning)
-	}
-
-	for _, ctrl := range reg.Controllers {
-		r := router
-
-		// Apply version prefix/dispatch if controller implements VersionedController
-		if vc, ok := ctrl.(core.VersionedController); ok && config.Versioning != nil {
-			switch config.Versioning.Strategy {
-			case core.URIVersioning:
-				r = r.Group(fmt.Sprintf("/v%s", vc.Version()))
-			case core.HeaderVersioning, core.MediaTypeVersioning:
-				r = collector.forVersion(vc.Version())
-			}
-		}
-
-		// Apply controller prefix if controller implements PrefixedController
-		if pc, ok := ctrl.(core.PrefixedController); ok {
-			r = r.Group(pc.Prefix())
-		}
-
-		ctrl.RegisterRoutes(r)
-	}
-
-	if collector != nil {
-		if err := collector.mount(router); err != nil {
-			return err
-		}
-	}
-
-	core.Log().Info("controllers registered", core.F("count", len(reg.Controllers)))
-	return nil
+	return bootstrap.RegisterControllers(router, config, reg.Controllers)
 }
 
 // ─── Server Lifecycle ───────────────────────────────────────────────────────
