@@ -61,7 +61,7 @@ NestGo wires graceful shutdown automatically through the fx lifecycle — no man
 2. fx runs the `OnStop` hooks. A shutdown context is created with `config.ShutdownTimeout` (defaulting to **10 seconds** when unset or zero).
 3. `server.Shutdown(ctx)` runs **first**: the server stops accepting new connections and drains in-flight requests until they finish or the timeout expires.
 4. Every `config.OnShutdown` hook then runs with the remaining context budget. Errors are logged but do not abort the sequence.
-5. Finally, services tagged with `di.AsDestroyHook` get their `OnModuleDestroy(ctx)` called — dependencies close only after no requests are being served.
+5. Finally, services registered with `di.Service` (or `app.Register`) that implement `OnModuleDestroy`, plus legacy `di.AsDestroyHook` values, get their `OnModuleDestroy(ctx)` called — dependencies close only after no requests are being served.
 
 fx's overall stop budget is extended automatically: when `ShutdownTimeout` is set, NestGo applies `fx.StopTimeout(ShutdownTimeout + 5s)`, so a long drain window is never silently truncated by fx's 15-second default.
 
@@ -237,7 +237,7 @@ Register middleware before your route modules so it wraps every route (see [Depe
 
 ```go
 app := di.NewApp(config, ginadapter.New,
-    fx.Invoke(func(server core.Server) {
+    di.Invoke(func(server core.Server) {
         server.Use(middleware.Recovery())   // panic recovery — always first
         server.Use(middleware.RequestID())  // unique ID per request
         server.Use(middleware.Tracing())    // W3C traceparent propagation

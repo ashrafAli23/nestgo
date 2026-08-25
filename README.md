@@ -519,10 +519,14 @@ func (s *DBService) OnModuleDestroy(ctx context.Context) error {
     return nil
 }
 
-// Register:
-fx.Provide(di.AsInitHook(NewDBService))
-fx.Provide(di.AsDestroyHook(NewDBService))
+// Register — one instance, hooks registered automatically:
+di.Service(NewDBService)
+
+// Without DI:
+app.New(cfg, ginadapter.New).Register(NewDBService())
 ```
+
+`di.AsInitHook`/`di.AsDestroyHook` remain for compatibility but create a separate instance per annotation — prefer `di.Service`.
 
 Graceful shutdown hooks:
 

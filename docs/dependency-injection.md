@@ -75,8 +75,9 @@ the lifecycle groups, but each annotated call constructs a **separate instance**
 
 ## Controllers with lifecycle
 
-A controller implementing `OnModuleInit` and/or `OnModuleDestroy` gets its hooks registered too —
-`di.Controller` detects the same interfaces `di.Service` does. It is initialized before the
+A controller implementing `OnModuleInit` and/or `OnModuleDestroy` gets its hooks registered too.
+Controllers are scanned for these interfaces by the framework (`CoreModule`) after registration,
+so a controller implementing them is hooked just like a `di.Service`. It is initialized before the
 server starts listening on both the `di` path and the `app` path:
 
 ```go

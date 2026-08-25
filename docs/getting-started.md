@@ -49,19 +49,20 @@ You can swap adapters later by changing a single line in `main.go` — handlers,
 
 ## Quick start: your first NestGo app
 
-Create `main.go` with a config, a controller, and the DI app builder. This is a complete, runnable Go web application:
+Create `main.go` with a config and a controller. This is a complete, runnable Go web application —
+no DI container required:
 
 ```go
 package main
 
 import (
     "context"
+    "log"
 
+    "github.com/ashrafAli23/nestgo/app"
     "github.com/ashrafAli23/nestgo/core"
-    "github.com/ashrafAli23/nestgo/di"
     "github.com/ashrafAli23/nestgo/middleware"
     ginadapter "github.com/ashrafAli23/nestgo-gin-adapter"
-    "go.uber.org/fx"
 )
 
 // ─── DTO ────────────────────────────────────────────────────────────────────
@@ -112,21 +113,16 @@ func (c *UserController) Create(ctx core.Context, dto *CreateUserDTO) error {
 // ─── Main ───────────────────────────────────────────────────────────────────
 
 func main() {
-    config := core.DefaultConfig()
-    config.Addr = ":3000"
-    config.GlobalPrefix = "/api"
+    cfg := core.DefaultConfig()
+    cfg.Addr = ":3000"
+    cfg.GlobalPrefix = "/api"
 
-    app := di.NewApp(config, ginadapter.New,
-        fx.Invoke(func(server core.Server) {
-            server.Use(middleware.Recovery())
-            server.Use(middleware.Logger())
-            server.Use(middleware.RequestID())
-        }),
-        fx.Module("users",
-            fx.Provide(di.AsController(NewUserController)),
-        ),
-    )
-    app.Run()
+    a := app.New(cfg, ginadapter.New)
+    a.Use(middleware.Recovery(), middleware.Logger(), middleware.RequestID())
+    a.Register(NewUserController())
+    if err := a.Run(); err != nil {
+        log.Fatal(err)
+    }
 }
 ```
 
@@ -135,32 +131,39 @@ Using Fiber instead? Change one line:
 ```go
 import fiberadapter "github.com/ashrafAli23/nestgo-fiber-adapter"
 
-app := di.NewApp(config, fiberadapter.New, /* same modules */)
+a := app.New(cfg, fiberadapter.New)
 ```
 
-## Two ways to bootstrap
+### With dependency injection
 
-The `main` above uses the `di` package. If you'd rather not use a DI container, the `app`
-package runs the same controllers with plain constructors and no fx in your binary:
+Prefer a DI container? Swap the `main` above for this one — same DTO, same controller, everything
+else on this page stays identical:
 
 ```go
 func main() {
-    cfg := core.DefaultConfig()
-    cfg.Addr = ":3000"
-    cfg.GlobalPrefix = "/api"
+    config := core.DefaultConfig()
+    config.Addr = ":3000"
+    config.GlobalPrefix = "/api"
 
-    a := app.New(cfg, ginadapter.New)
-    a.Use(middleware.Recovery(), middleware.Logger())
-    a.Register(NewUserController())
-    if err := a.Run(); err != nil {
-        log.Fatal(err)
-    }
+    app := di.NewApp(config, ginadapter.New,
+        di.Invoke(func(server core.Server) {
+            server.Use(middleware.Recovery(), middleware.Logger(), middleware.RequestID())
+        }),
+        di.Module("users", di.Controller(NewUserController)),
+    )
+    app.Run()
 }
 ```
 
-Everything else on this page is identical for both. See
-[Application Without DI](plain-app.html) and [Dependency Injection](dependency-injection.html)
-for when to choose which.
+This variant imports `"github.com/ashrafAli23/nestgo/di"` instead of `app`; no `fx` import needed.
+
+## Which should I use?
+
+Both bootstraps behave identically — same controllers, same middleware ordering, same lifecycle
+hooks, same shutdown sequence. Reach for `app` for a small service, or when you'd rather not learn
+a DI container. Reach for `di` once you have many modules with deep constructor graphs, or want
+NestJS-style modules and providers. See [Application Without DI](plain-app.html) and
+[Dependency Injection](dependency-injection.html) for the full comparison.
 
 ## What each part does
 
@@ -193,16 +196,16 @@ Inside `RegisterRoutes`, the handle builders (`Handle1`, `Handle2`, `HandleC1`, 
 
 ### di.NewApp and app.Run()
 
-`di.NewApp(config, provider, opts...)` builds an [uber/fx](https://github.com/uber-go/fx) application:
+`di.NewApp(config, provider, opts...)` builds an [uber/fx](https://github.com/uber-go/fx) application, using the `di` wrappers so nothing in your code has to import `go.uber.org/fx` directly:
 
 1. Provides the `*core.Config` and creates the `core.Server` from your adapter's constructor (`ginadapter.New` or `fiberadapter.New`).
 2. Derives the root `core.Router`, applying `GlobalPrefix`, global middleware, and global guards/pipes/interceptors/filters from the config.
-3. Applies your `fx.Option`s — middleware setup via `fx.Invoke`, feature modules via `fx.Module`. These run **before** routes are registered, which matters on both adapters: middleware chains are composed when each route is registered, so `Use()` after registration does not affect that route.
-4. Appends `di.CoreModule`, which registers health endpoints, wires every `di.AsController(...)` constructor into the router, hooks the server into the fx lifecycle, and registers `OnModuleInit`/`OnModuleDestroy` hooks.
+3. Applies your `di.Option`s — middleware setup via `di.Invoke`, feature modules via `di.Module`. These run **before** routes are registered, which matters on both adapters: middleware chains are composed when each route is registered, so `Use()` after registration does not affect that route. Raw `fx.Option`s (`fx.Provide`, `fx.Invoke`, `fx.Annotate`, ...) still work anywhere a `di.Option` is expected — `di.Option` is just a type alias for `fx.Option`.
+4. Appends `di.CoreModule`, which registers health endpoints, wires every `di.Controller(...)` constructor into the router, hooks the server into the fx lifecycle, and registers `OnModuleInit`/`OnModuleDestroy` hooks.
 
 `app.Run()` starts the server and blocks. SIGINT/SIGTERM triggers graceful shutdown: in-flight requests drain for up to `config.ShutdownTimeout` (default 10 seconds), then your `config.OnShutdown` hooks run. If the server fails to start (port in use, bad certificate), the app shuts down with exit code 1 instead of hanging without a listener.
 
-`di.AsController(NewUserController)` annotates the constructor so the container collects it into the controller group — the NestGo equivalent of listing a controller in a NestJS `@Module()`. See [Dependency Injection](dependency-injection.html).
+`di.Controller(NewUserController)` registers the constructor so the container collects it into the controller group — the NestGo equivalent of listing a controller in a NestJS `@Module()`. See [Dependency Injection](dependency-injection.html).
 
 ## Run and test the API
 
