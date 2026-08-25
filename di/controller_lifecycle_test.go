@@ -10,9 +10,15 @@ import (
 
 type lifecycleCtrl struct{ log *[]string }
 
-func (c *lifecycleCtrl) RegisterRoutes(core.Router)            { *c.log = append(*c.log, "routes") }
-func (c *lifecycleCtrl) OnModuleInit(context.Context) error    { *c.log = append(*c.log, "init"); return nil }
-func (c *lifecycleCtrl) OnModuleDestroy(context.Context) error { *c.log = append(*c.log, "destroy"); return nil }
+func (c *lifecycleCtrl) RegisterRoutes(core.Router) { *c.log = append(*c.log, "routes") }
+func (c *lifecycleCtrl) OnModuleInit(context.Context) error {
+	*c.log = append(*c.log, "init")
+	return nil
+}
+func (c *lifecycleCtrl) OnModuleDestroy(context.Context) error {
+	*c.log = append(*c.log, "destroy")
+	return nil
+}
 
 // A controller that implements the lifecycle interfaces is initialized before
 // the server starts and destroyed after it drains — on the DI path too.
