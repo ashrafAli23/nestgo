@@ -4,6 +4,7 @@ import (
 	"context"
 
 	core "github.com/ashrafAli23/nestgo/core"
+	"github.com/ashrafAli23/nestgo/internal/bootstrap"
 	"go.uber.org/fx"
 )
 
@@ -36,26 +37,32 @@ func AsDestroyHook(f interface{}) interface{} {
 func RegisterLifecycleHooks(lc fx.Lifecycle, reg LifecycleRegistration) {
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
-			for _, h := range reg.InitHooks {
-				if err := h.OnModuleInit(ctx); err != nil {
-					core.Log().Error("OnModuleInit failed", core.F("error", err))
-					return err
-				}
-			}
-			if len(reg.InitHooks) > 0 {
-				core.Log().Info("lifecycle hooks executed", core.F("OnModuleInit", len(reg.InitHooks)))
-			}
-			return nil
+			return bootstrap.RunInit(ctx, reg.InitHooks)
 		},
 		OnStop: func(ctx context.Context) error {
-			for _, h := range reg.DestroyHooks {
-				if err := h.OnModuleDestroy(ctx); err != nil {
-					core.Log().Error("OnModuleDestroy error", core.F("error", err))
-				}
-			}
-			if len(reg.DestroyHooks) > 0 {
-				core.Log().Info("lifecycle hooks executed", core.F("OnModuleDestroy", len(reg.DestroyHooks)))
-			}
+			bootstrap.RunDestroy(ctx, reg.DestroyHooks)
+			return nil
+		},
+	})
+}
+
+// registerControllerLifecycle hooks controllers that implement OnModuleInit
+// and/or OnModuleDestroy, so the DI path matches the app package.
+func registerControllerLifecycle(lc fx.Lifecycle, reg ControllerRegistration) {
+	values := make([]any, len(reg.Controllers))
+	for i, c := range reg.Controllers {
+		values[i] = c
+	}
+	inits, destroys := bootstrap.LifecycleOf(values...)
+	if len(inits) == 0 && len(destroys) == 0 {
+		return
+	}
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			return bootstrap.RunInit(ctx, inits)
+		},
+		OnStop: func(ctx context.Context) error {
+			bootstrap.RunDestroy(ctx, destroys)
 			return nil
 		},
 	})
