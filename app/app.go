@@ -35,26 +35,36 @@ type ServerProvider func(cfg *core.Config) core.Server
 // ErrAlreadyStarted is returned by Start when the app was already started.
 var ErrAlreadyStarted = errors.New("app: already started")
 
+// component is a registered value's lifecycle view.
+type component struct {
+	init        core.OnModuleInit
+	destroy     core.OnModuleDestroy
+	initialized bool // set under mu once init succeeded
+}
+
 // App is a NestGo application assembled without dependency injection.
+// An App is configured from a single goroutine (Use and Register before Start)
+// and is single-use: after Start returns an error, discard it and build a new one.
+// Stop may run concurrently with Start; Start then completes without listening.
 type App struct {
 	cfg      *core.Config
 	provider ServerProvider
 
-	uses     []core.MiddlewareFunc
-	ctrls    []core.Controller
-	inits    []core.OnModuleInit
-	destroys []core.OnModuleDestroy
-	regErrs  []error
+	uses       []core.MiddlewareFunc
+	ctrls      []core.Controller
+	components []component
+	regErrs    []error
 
-	mu       sync.Mutex
-	server   core.Server
-	started  bool
-	stopOnce sync.Once
+	mu         sync.Mutex
+	server     core.Server
+	started    bool
+	stopped    bool
+	stopSignal func()
+	stopOnce   sync.Once
 
 	finished   chan struct{} // closed once the app stops listening (signal, Stop, or fatal error)
 	finishOnce sync.Once
 	result     error // fatal listen error, if any; read after finished is closed
-	stopSignal func()
 }
 
 // New creates an App. A nil cfg means core.DefaultConfig().
@@ -81,7 +91,8 @@ func (a *App) Use(mw ...core.MiddlewareFunc) *App {
 //   - core.OnModuleDestroy → called after the server drains (REVERSE registration order)
 //
 // A value may match several. A value matching none is an error reported by
-// Start/Run — never silently ignored.
+// Start/Run — never silently ignored. Stop destroys only components whose
+// OnModuleInit succeeded, or that have no OnModuleInit.
 func (a *App) Register(values ...any) *App {
 	for _, v := range values {
 		matched := false
@@ -92,9 +103,15 @@ func (a *App) Register(values ...any) *App {
 		inits, destroys := bootstrap.LifecycleOf(v)
 		if len(inits) > 0 || len(destroys) > 0 {
 			matched = true
+			c := component{}
+			if len(inits) > 0 {
+				c.init = inits[0]
+			}
+			if len(destroys) > 0 {
+				c.destroy = destroys[0]
+			}
+			a.components = append(a.components, c)
 		}
-		a.inits = append(a.inits, inits...)
-		a.destroys = append(a.destroys, destroys...)
 		if !matched {
 			a.regErrs = append(a.regErrs, fmt.Errorf(
 				"app: Register: value of type %T implements none of core.Controller, core.OnModuleInit, core.OnModuleDestroy", v))
@@ -145,11 +162,32 @@ func (a *App) Start(ctx context.Context) error {
 	if err := bootstrap.RegisterControllers(router, a.cfg, a.ctrls); err != nil {
 		return err
 	}
-	if err := bootstrap.RunInit(ctx, a.inits); err != nil {
-		return err
+
+	for i := range a.components {
+		c := &a.components[i]
+		if c.init == nil {
+			continue
+		}
+		if err := c.init.OnModuleInit(ctx); err != nil {
+			core.Log().Error("OnModuleInit failed", core.F("error", err))
+			return err
+		}
+		a.mu.Lock()
+		c.initialized = true
+		a.mu.Unlock()
 	}
 
-	a.stopSignal = bootstrap.WatchSignals(func(os.Signal) { a.finish(nil) })
+	stop := bootstrap.WatchSignals(func(os.Signal) { a.finish(nil) })
+	a.mu.Lock()
+	if a.stopped {
+		// Stop ran concurrently with Start: release the signal registration
+		// and never listen.
+		a.mu.Unlock()
+		stop()
+		return nil
+	}
+	a.stopSignal = stop
+	a.mu.Unlock()
 	bootstrap.Listen(server, a.cfg, func(err error) { a.finish(err) })
 	return nil
 }
@@ -175,6 +213,10 @@ func (a *App) Stop(ctx context.Context) error {
 	a.mu.Lock()
 	started := a.started
 	server := a.server
+	stopSignal := a.stopSignal
+	if started {
+		a.stopped = true
+	}
 	a.mu.Unlock()
 	if !started || server == nil {
 		return nil
@@ -182,15 +224,20 @@ func (a *App) Stop(ctx context.Context) error {
 	var err error
 	a.stopOnce.Do(func() {
 		a.finish(nil)
-		if a.stopSignal != nil {
-			a.stopSignal()
+		if stopSignal != nil {
+			stopSignal()
 		}
 		err = bootstrap.Stop(ctx, server, a.cfg)
-		reversed := make([]core.OnModuleDestroy, len(a.destroys))
-		for i, d := range a.destroys {
-			reversed[len(a.destroys)-1-i] = d
+		var destroys []core.OnModuleDestroy
+		a.mu.Lock()
+		for i := len(a.components) - 1; i >= 0; i-- {
+			c := a.components[i]
+			if c.destroy != nil && (c.init == nil || c.initialized) {
+				destroys = append(destroys, c.destroy)
+			}
 		}
-		bootstrap.RunDestroy(ctx, reversed)
+		a.mu.Unlock()
+		bootstrap.RunDestroy(ctx, destroys)
 	})
 	return err
 }

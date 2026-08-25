@@ -21,18 +21,22 @@ type fakeRouter struct{ routes []string }
 
 func (f *fakeRouter) add(m, p string) { f.routes = append(f.routes, m+" "+p) }
 
-func (f *fakeRouter) GET(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)     { f.add("GET", p) }
-func (f *fakeRouter) POST(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)    { f.add("POST", p) }
-func (f *fakeRouter) PUT(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)     { f.add("PUT", p) }
-func (f *fakeRouter) DELETE(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)  { f.add("DELETE", p) }
-func (f *fakeRouter) PATCH(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)   { f.add("PATCH", p) }
-func (f *fakeRouter) OPTIONS(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc) { f.add("OPTIONS", p) }
-func (f *fakeRouter) HEAD(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)    { f.add("HEAD", p) }
-func (f *fakeRouter) ANY(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)     { f.add("ANY", p) }
-func (f *fakeRouter) Group(string, ...core.MiddlewareFunc) core.Router               { return f }
-func (f *fakeRouter) Use(...core.MiddlewareFunc)                                     {}
-func (f *fakeRouter) Static(string, string, ...core.MiddlewareFunc)                  {}
-func (f *fakeRouter) StaticFile(string, string, ...core.MiddlewareFunc)              {}
+func (f *fakeRouter) GET(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)  { f.add("GET", p) }
+func (f *fakeRouter) POST(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc) { f.add("POST", p) }
+func (f *fakeRouter) PUT(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)  { f.add("PUT", p) }
+func (f *fakeRouter) DELETE(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc) {
+	f.add("DELETE", p)
+}
+func (f *fakeRouter) PATCH(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc) { f.add("PATCH", p) }
+func (f *fakeRouter) OPTIONS(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc) {
+	f.add("OPTIONS", p)
+}
+func (f *fakeRouter) HEAD(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc) { f.add("HEAD", p) }
+func (f *fakeRouter) ANY(p string, _ core.HandlerFunc, _ ...core.MiddlewareFunc)  { f.add("ANY", p) }
+func (f *fakeRouter) Group(string, ...core.MiddlewareFunc) core.Router            { return f }
+func (f *fakeRouter) Use(...core.MiddlewareFunc)                                  { f.routes = append(f.routes, "USE") }
+func (f *fakeRouter) Static(string, string, ...core.MiddlewareFunc)               {}
+func (f *fakeRouter) StaticFile(string, string, ...core.MiddlewareFunc)           {}
 
 // fakeServer records lifecycle events. Start blocks until Shutdown (like a
 // real server) unless startErr is set.
@@ -125,6 +129,19 @@ func (c *ctrl) OnModuleInit(context.Context) error { c.s.record("init:ctrl"); re
 type failingInit struct{}
 
 func (failingInit) OnModuleInit(context.Context) error { return errors.New("init boom") }
+
+type blockingInit struct{ entered, release chan struct{} }
+
+func (b *blockingInit) OnModuleInit(context.Context) error {
+	close(b.entered)
+	<-b.release
+	return nil
+}
+
+type brokenSvc struct{ s *fakeServer }
+
+func (b *brokenSvc) OnModuleInit(context.Context) error    { return errors.New("init boom") }
+func (b *brokenSvc) OnModuleDestroy(context.Context) error { b.s.record("destroy:broken"); return nil }
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
@@ -266,8 +283,16 @@ func TestRunReturnsAfterSignal(t *testing.T) {
 	srv := newFakeServer()
 	a := app.New(nil, provider(srv))
 	go func() {
-		waitFor(t, srv, "listen")
-		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, ev := range srv.log() {
+				if ev == "listen" {
+					_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+					return
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}()
 	if err := a.Run(); err != nil {
 		t.Fatalf("Run = %v, want nil", err)
@@ -275,10 +300,59 @@ func TestRunReturnsAfterSignal(t *testing.T) {
 	assertLog(t, srv.log(), []string{"listen", "drain"})
 }
 
-func TestUseIsAppliedToServer(t *testing.T) {
+func TestUseIsAppliedBeforeRoutes(t *testing.T) {
 	srv := newFakeServer()
-	a := app.New(nil, provider(srv)).Use(func(next core.HandlerFunc) core.HandlerFunc { return next })
+	cfg := core.DefaultConfig()
+	cfg.HealthCheck = true
+	a := app.New(cfg, provider(srv)).
+		Use(func(next core.HandlerFunc) core.HandlerFunc { return next }).
+		Register(&ctrl{s: srv})
 	if a.Server() != core.Server(srv) {
 		t.Fatal("Server() must return the provider's server")
 	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, srv, "listen")
+	_ = a.Stop(context.Background())
+	if got := strings.Join(srv.routes, ","); got != "USE,GET /health,GET /x" {
+		t.Fatalf("routes = %q, want Use middleware registered before any route", got)
+	}
+}
+
+func TestStopDuringStartNeverListens(t *testing.T) {
+	srv := newFakeServer()
+	b := &blockingInit{entered: make(chan struct{}), release: make(chan struct{})}
+	a := app.New(nil, provider(srv)).Register(b)
+	startErr := make(chan error, 1)
+	go func() { startErr <- a.Start(context.Background()) }()
+	<-b.entered
+	if err := a.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop during Start = %v", err)
+	}
+	close(b.release)
+	if err := <-startErr; err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+	if err := a.Wait(); err != nil {
+		t.Fatalf("Wait = %v, want nil", err)
+	}
+	for _, ev := range srv.log() {
+		if ev == "listen" {
+			t.Fatal("server must not listen after Stop")
+		}
+	}
+}
+
+func TestStopAfterFailedInitDestroysOnlyInitialized(t *testing.T) {
+	srv := newFakeServer()
+	a := app.New(nil, provider(srv)).
+		Register(&svc{s: srv, name: "db"}, &brokenSvc{s: srv}, &svc{s: srv, name: "cache"})
+	if err := a.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "init boom") {
+		t.Fatalf("Start = %v, want init error", err)
+	}
+	if err := a.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop = %v", err)
+	}
+	assertLog(t, srv.log(), []string{"init:db", "drain", "destroy:db"})
 }
