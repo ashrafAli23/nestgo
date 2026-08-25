@@ -1,0 +1,213 @@
+// Package app runs a NestGo application without dependency injection.
+//
+// It is the plain-Go alternative to the di package: controllers and
+// lifecycle-aware services are constructed by you and handed to Register;
+// everything else — routing, global guards/interceptors/filters, health
+// probes, versioning, graceful shutdown — behaves exactly as with di.NewApp,
+// because both packages delegate to the same internal bootstrap code.
+//
+//	a := app.New(cfg, ginadapter.New)
+//	a.Use(middleware.Recovery(), middleware.Logger())
+//	a.Register(users.NewController(svc), svc, db)
+//	if err := a.Run(); err != nil {
+//	    log.Fatal(err)
+//	}
+//
+// Importing this package never links go.uber.org/fx into your binary.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	core "github.com/ashrafAli23/nestgo/core"
+	"github.com/ashrafAli23/nestgo/internal/bootstrap"
+)
+
+// ServerProvider creates the adapter server from the config. Adapter
+// constructors (ginadapter.New, fiberadapter.New) satisfy it directly.
+type ServerProvider func(cfg *core.Config) core.Server
+
+// ErrAlreadyStarted is returned by Start when the app was already started.
+var ErrAlreadyStarted = errors.New("app: already started")
+
+// App is a NestGo application assembled without dependency injection.
+type App struct {
+	cfg      *core.Config
+	provider ServerProvider
+
+	uses     []core.MiddlewareFunc
+	ctrls    []core.Controller
+	inits    []core.OnModuleInit
+	destroys []core.OnModuleDestroy
+	regErrs  []error
+
+	mu       sync.Mutex
+	server   core.Server
+	started  bool
+	stopOnce sync.Once
+
+	finished   chan struct{} // closed once the app stops listening (signal, Stop, or fatal error)
+	finishOnce sync.Once
+	result     error // fatal listen error, if any; read after finished is closed
+	stopSignal func()
+}
+
+// New creates an App. A nil cfg means core.DefaultConfig().
+func New(cfg *core.Config, provider ServerProvider) *App {
+	if cfg == nil {
+		cfg = core.DefaultConfig()
+	}
+	return &App{cfg: cfg, provider: provider, finished: make(chan struct{})}
+}
+
+// Use registers middleware on the server root before any route is
+// registered, so it wraps every route (outermost) — the same position as
+// server.Use in an fx.Invoke on the di path.
+func (a *App) Use(mw ...core.MiddlewareFunc) *App {
+	a.uses = append(a.uses, mw...)
+	return a
+}
+
+// Register accepts any values and classifies each by the interfaces it
+// implements:
+//
+//   - core.Controller      → its routes are registered (registration order)
+//   - core.OnModuleInit    → called before the server listens (registration order)
+//   - core.OnModuleDestroy → called after the server drains (REVERSE registration order)
+//
+// A value may match several. A value matching none is an error reported by
+// Start/Run — never silently ignored.
+func (a *App) Register(values ...any) *App {
+	for _, v := range values {
+		matched := false
+		if c, ok := v.(core.Controller); ok {
+			a.ctrls = append(a.ctrls, c)
+			matched = true
+		}
+		inits, destroys := bootstrap.LifecycleOf(v)
+		if len(inits) > 0 || len(destroys) > 0 {
+			matched = true
+		}
+		a.inits = append(a.inits, inits...)
+		a.destroys = append(a.destroys, destroys...)
+		if !matched {
+			a.regErrs = append(a.regErrs, fmt.Errorf(
+				"app: Register: value of type %T implements none of core.Controller, core.OnModuleInit, core.OnModuleDestroy", v))
+		}
+	}
+	return a
+}
+
+// Server returns the adapter server (created on first use) for raw access,
+// e.g. Underlying() or native routes.
+func (a *App) Server() core.Server {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.server == nil && a.provider != nil {
+		a.server = a.provider(a.cfg)
+	}
+	return a.server
+}
+
+// Start validates the configuration, wires routes, runs OnModuleInit hooks,
+// and starts listening in the background. It returns the first error; on
+// error the server is not listening. A second call returns ErrAlreadyStarted.
+func (a *App) Start(ctx context.Context) error {
+	a.mu.Lock()
+	if a.started {
+		a.mu.Unlock()
+		return ErrAlreadyStarted
+	}
+	a.started = true
+	a.mu.Unlock()
+
+	if a.provider == nil {
+		return errors.New("app: nil ServerProvider")
+	}
+	if len(a.regErrs) > 0 {
+		return errors.Join(a.regErrs...)
+	}
+	if err := bootstrap.ValidateTLS(a.cfg); err != nil {
+		return err
+	}
+
+	server := a.Server()
+	if len(a.uses) > 0 {
+		server.Use(a.uses...)
+	}
+	router := bootstrap.BuildRouter(server, a.cfg)
+	bootstrap.RegisterHealth(server, a.cfg)
+	if err := bootstrap.RegisterControllers(router, a.cfg, a.ctrls); err != nil {
+		return err
+	}
+	if err := bootstrap.RunInit(ctx, a.inits); err != nil {
+		return err
+	}
+
+	a.stopSignal = bootstrap.WatchSignals(func(os.Signal) { a.finish(nil) })
+	bootstrap.Listen(server, a.cfg, func(err error) { a.finish(err) })
+	return nil
+}
+
+func (a *App) finish(err error) {
+	a.finishOnce.Do(func() {
+		a.result = err
+		close(a.finished)
+	})
+}
+
+// Wait blocks until the app stops listening. It returns nil after a signal
+// or Stop, or the fatal listen error (port in use, bad certificate).
+func (a *App) Wait() error {
+	<-a.finished
+	return a.result
+}
+
+// Stop drains in-flight requests, runs Config.OnShutdown hooks, then
+// OnModuleDestroy hooks in reverse registration order. It is a no-op before
+// Start and on repeated calls.
+func (a *App) Stop(ctx context.Context) error {
+	a.mu.Lock()
+	started := a.started
+	server := a.server
+	a.mu.Unlock()
+	if !started || server == nil {
+		return nil
+	}
+	var err error
+	a.stopOnce.Do(func() {
+		a.finish(nil)
+		if a.stopSignal != nil {
+			a.stopSignal()
+		}
+		err = bootstrap.Stop(ctx, server, a.cfg)
+		reversed := make([]core.OnModuleDestroy, len(a.destroys))
+		for i, d := range a.destroys {
+			reversed[len(a.destroys)-1-i] = d
+		}
+		bootstrap.RunDestroy(ctx, reversed)
+	})
+	return err
+}
+
+// Run starts the app, blocks until SIGINT/SIGTERM or a fatal server error,
+// then stops it gracefully. It returns the Start error, else the fatal
+// listen error, else the Stop error. It never calls os.Exit.
+func (a *App) Run() error {
+	if err := a.Start(context.Background()); err != nil {
+		return err
+	}
+	fatal := a.Wait()
+	ctx, cancel := context.WithTimeout(context.Background(), bootstrap.ShutdownTimeout(a.cfg)+5*time.Second)
+	defer cancel()
+	stopErr := a.Stop(ctx)
+	if fatal != nil {
+		return fatal
+	}
+	return stopErr
+}
