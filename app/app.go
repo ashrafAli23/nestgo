@@ -218,7 +218,13 @@ func (a *App) Stop(ctx context.Context) error {
 		a.stopped = true
 	}
 	a.mu.Unlock()
-	if !started || server == nil {
+	if !started {
+		return nil
+	}
+	if server == nil {
+		// Stop raced ahead of server creation: Start will observe `stopped`
+		// and finish without listening; release Wait/Run now.
+		a.finish(nil)
 		return nil
 	}
 	var err error
