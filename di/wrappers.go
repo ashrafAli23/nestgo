@@ -32,10 +32,9 @@ func Invoke(fns ...any) Option { return fx.Invoke(fns...) }
 func Controller(ctor any) Option { return fx.Provide(AsController(ctor)) }
 
 var (
-	errorType     = reflect.TypeOf((*error)(nil)).Elem()
-	initType      = reflect.TypeOf((*core.OnModuleInit)(nil)).Elem()
-	destroyType   = reflect.TypeOf((*core.OnModuleDestroy)(nil)).Elem()
-	lifecycleType = reflect.TypeOf((*fx.Lifecycle)(nil)).Elem()
+	errorType   = reflect.TypeOf((*error)(nil)).Elem()
+	initType    = reflect.TypeOf((*core.OnModuleInit)(nil)).Elem()
+	destroyType = reflect.TypeOf((*core.OnModuleDestroy)(nil)).Elem()
 )
 
 // Service registers a service constructor — a func returning (T) or

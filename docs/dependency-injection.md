@@ -86,14 +86,23 @@ func (c *UserController) OnModuleInit(ctx context.Context) error {
 }
 ```
 
+Controllers that were previously registered with both `di.AsController` and
+`di.AsInitHook`/`di.AsDestroyHook` now have their hooks run on the controller instance as well —
+drop the extra annotations to avoid running the hook twice.
+
+Lifecycle hooking for `di.Service` and controllers happens through `di.CoreModule`, which
+`di.NewApp` always includes.
+
 ## Ordering
 
 The sequence is identical to the `app` package, because both delegate to the same internal
 bootstrap code:
 
-**Start:** middleware from `di.Invoke`/module setup → global prefix, `GlobalMiddlewares`,
-`RequestTimeout`, global guards/pipes/interceptors/filters → `/health`, `/ready` → controllers →
-`OnModuleInit` hooks → listen. If an init hook fails, the server never listens.
+**Start:** middleware from `di.Invoke`/module setup → `/health`, `/ready` → global prefix,
+`GlobalMiddlewares`, `RequestTimeout`, global guards/pipes/interceptors/filters → controllers →
+`OnModuleInit` hooks → listen. Health probes are registered before the global
+guards/interceptors/filters, so they are never wrapped by them. If an init hook fails, the server
+never listens.
 
 **Stop:** drain in-flight requests (`ShutdownTimeout`) → `Config.OnShutdown` hooks →
 `OnModuleDestroy` hooks.

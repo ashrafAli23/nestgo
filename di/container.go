@@ -89,15 +89,21 @@ func ConfigModule(config *core.Config) fx.Option {
 // CoreModule bundles controller registration + server lifecycle.
 // Every app should include this.
 //
-// RegisterLifecycleHooks is invoked BEFORE StartServer on purpose: fx runs
-// OnStart hooks in append order and OnStop hooks in reverse, so OnModuleInit
-// completes before the server starts listening, and on shutdown the server
-// drains in-flight requests before OnModuleDestroy closes dependencies.
+// fx runs OnStart hooks in append order and OnStop hooks in reverse, so the
+// order in which these fx.Invoke calls append their hooks controls both
+// directions at once. RegisterLifecycleHooks (di.Service hooks) is invoked
+// BEFORE registerControllerLifecycle (controller hooks), so service hooks
+// start first and stop last: on start, services initialize before
+// controllers; on stop, controllers are destroyed before the services they
+// may depend on. Both are invoked before StartServer, so all OnModuleInit
+// hooks — service and controller — complete before the server starts
+// listening, and on shutdown both sets of OnModuleDestroy hooks run only
+// after the server has drained in-flight requests.
 var CoreModule = fx.Module("nestgo",
 	fx.Invoke(RegisterHealthEndpoints),
 	fx.Invoke(registerControllers),
-	fx.Invoke(registerControllerLifecycle),
 	fx.Invoke(RegisterLifecycleHooks),
+	fx.Invoke(registerControllerLifecycle),
 	fx.Invoke(StartServer),
 )
 

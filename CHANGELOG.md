@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `di` now delegates to the shared `internal/bootstrap` package (no behavior change; exported API unchanged)
 - Conformance suite silences framework logs during runs
+- di: controllers registered with both `AsController` and `AsInitHook`/`AsDestroyHook` now run their hooks on the controller instance too — drop the extra annotations (they would run twice)
+- di: service lifecycle hooks (`di.Service`, `AsInitHook`/`AsDestroyHook`) now run before controller hooks on start and after them on stop
 
 ### Fixed
 

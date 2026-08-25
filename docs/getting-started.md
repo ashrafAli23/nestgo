@@ -249,7 +249,7 @@ myapp/
 ├── main.go                  # config + adapter + module list
 └── internal/
     ├── users/
-    │   ├── module.go        # var Module = fx.Module("users", ...)
+    │   ├── module.go        # var Module = di.Module("users", ...)
     │   ├── controller.go    # routes + handlers
     │   ├── service.go       # business logic
     │   └── dto.go           # request/response DTOs
@@ -267,12 +267,11 @@ package users
 
 import (
     "github.com/ashrafAli23/nestgo/di"
-    "go.uber.org/fx"
 )
 
-var Module = fx.Module("users",
-    fx.Provide(NewUserService),                 // injected into the controller
-    fx.Provide(di.AsController(NewUserController)),
+var Module = di.Module("users",
+    di.Service(NewUserService),                 // injected into the controller
+    di.Controller(NewUserController),
 )
 ```
 

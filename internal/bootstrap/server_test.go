@@ -49,7 +49,7 @@ func TestListenTreatsServerClosedAsClean(t *testing.T) {
 	srv := newFakeServer(nil)
 	called := make(chan error, 1)
 	Listen(srv, core.DefaultConfig(), func(err error) { called <- err })
-	time.Sleep(50 * time.Millisecond) // let Start block
+	time.Sleep(50 * time.Millisecond)      // let Start block
 	_ = srv.Shutdown(context.Background()) // Start returns http.ErrServerClosed
 	select {
 	case err := <-called:

@@ -8,7 +8,8 @@
 //
 //	a := app.New(cfg, ginadapter.New)
 //	a.Use(middleware.Recovery(), middleware.Logger())
-//	a.Register(users.NewController(svc), svc, db)
+//	// register in dependency order: db → services → controllers (destroy runs in reverse)
+//	a.Register(db, svc, users.NewController(svc))
 //	if err := a.Run(); err != nil {
 //	    log.Fatal(err)
 //	}
@@ -131,9 +132,12 @@ func (a *App) Server() core.Server {
 	return a.server
 }
 
-// Start validates the configuration, wires routes, runs OnModuleInit hooks,
-// and starts listening in the background. It returns the first error; on
-// error the server is not listening. A second call returns ErrAlreadyStarted.
+// Start validates the configuration, registers health probes before the
+// router globals (so /health and /ready are never wrapped by global
+// guards/timeouts/interceptors — matching di), wires routes, runs
+// OnModuleInit hooks, and starts listening in the background. It returns the
+// first error; on error the server is not listening. A second call returns
+// ErrAlreadyStarted.
 func (a *App) Start(ctx context.Context) error {
 	a.mu.Lock()
 	if a.started {
@@ -157,8 +161,8 @@ func (a *App) Start(ctx context.Context) error {
 	if len(a.uses) > 0 {
 		server.Use(a.uses...)
 	}
-	router := bootstrap.BuildRouter(server, a.cfg)
 	bootstrap.RegisterHealth(server, a.cfg)
+	router := bootstrap.BuildRouter(server, a.cfg)
 	if err := bootstrap.RegisterControllers(router, a.cfg, a.ctrls); err != nil {
 		return err
 	}
@@ -187,8 +191,12 @@ func (a *App) Start(ctx context.Context) error {
 		return nil
 	}
 	a.stopSignal = stop
-	a.mu.Unlock()
+	// Listen only spawns a goroutine, so calling it while still holding a.mu
+	// is safe and closes the window where a concurrent Stop that has already
+	// snapshotted a.stopped could otherwise race between the store above and
+	// listening starting.
 	bootstrap.Listen(server, a.cfg, func(err error) { a.finish(err) })
+	a.mu.Unlock()
 	return nil
 }
 
@@ -209,6 +217,10 @@ func (a *App) Wait() error {
 // Stop drains in-flight requests, runs Config.OnShutdown hooks, then
 // OnModuleDestroy hooks in reverse registration order. It is a no-op before
 // Start and on repeated calls.
+//
+// If Stop returns before Start finished initializing, components initialized
+// afterwards are only destroyed by a later Stop (Run calls Stop again for
+// you).
 func (a *App) Stop(ctx context.Context) error {
 	a.mu.Lock()
 	started := a.started
@@ -251,6 +263,9 @@ func (a *App) Stop(ctx context.Context) error {
 // Run starts the app, blocks until SIGINT/SIGTERM or a fatal server error,
 // then stops it gracefully. It returns the Start error, else the fatal
 // listen error, else the Stop error. It never calls os.Exit.
+//
+// Stop has no wall-clock bound beyond its context — a destroy hook that
+// ignores ctx blocks Run.
 func (a *App) Run() error {
 	if err := a.Start(context.Background()); err != nil {
 		return err

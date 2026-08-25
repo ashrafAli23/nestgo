@@ -6,7 +6,7 @@ nav_order: 16
 
 # Production Guide: Running a NestGo API in Production
 
-A practical Go API production checklist for NestGo: configure timeouts and TLS, wire graceful shutdown, expose Kubernetes health checks, and plug in structured logging. Everything on this page maps directly to fields on `core.Config` and hooks in the `di` package.
+A practical Go API production checklist for NestGo: configure timeouts and TLS, wire graceful shutdown, expose Kubernetes health checks, and plug in structured logging. Everything on this page maps directly to fields on `core.Config` and hooks in `core.Config` — applied identically by `app` and `di`.
 
 ## Config field reference
 
@@ -55,9 +55,9 @@ Execution order for the global features mirrors NestJS: **Middleware → Filters
 
 ## How does graceful shutdown work in Go with NestGo?
 
-NestGo wires graceful shutdown automatically through the fx lifecycle — no manual `signal.Notify` needed. The flow when the process receives **SIGINT** or **SIGTERM** (e.g. a Kubernetes pod termination):
+NestGo wires graceful shutdown automatically on both the `app` and `di` paths — no manual `signal.Notify` needed. The flow when the process receives **SIGINT** or **SIGTERM** (e.g. a Kubernetes pod termination):
 
-1. The signal listener started by `di.StartServer` catches the signal, logs it, and calls `fx.Shutdowner.Shutdown()`.
+1. The signal listener started at Start on both paths catches the signal, logs it, and calls `fx.Shutdowner.Shutdown()`.
 2. fx runs the `OnStop` hooks. A shutdown context is created with `config.ShutdownTimeout` (defaulting to **10 seconds** when unset or zero).
 3. `server.Shutdown(ctx)` runs **first**: the server stops accepting new connections and drains in-flight requests until they finish or the timeout expires.
 4. Every `config.OnShutdown` hook then runs with the remaining context budget. Errors are logged but do not abort the sequence.

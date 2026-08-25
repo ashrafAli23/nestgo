@@ -142,7 +142,7 @@ func main() {
 **Prefer dependency injection?** The same app with the `di` package:
 
 ```go
-app := di.NewApp(config, ginadapter.New,
+app := di.NewApp(cfg, ginadapter.New,
     di.Module("users", di.Controller(NewUserController)),
 )
 app.Run()
@@ -518,6 +518,8 @@ func (s *DBService) OnModuleDestroy(ctx context.Context) error {
     s.pool.Close()
     return nil
 }
+
+func NewDBService() *DBService { return &DBService{} }
 
 // Register — one instance, hooks registered automatically:
 di.Service(NewDBService)

@@ -344,6 +344,24 @@ func TestStopDuringStartNeverListens(t *testing.T) {
 	}
 }
 
+func TestHealthProbesRegisteredBeforeGlobals(t *testing.T) {
+	srv := newFakeServer()
+	cfg := core.DefaultConfig()
+	cfg.HealthCheck = true
+	cfg.GlobalGuards = []core.Guard{core.GuardFunc(func(core.Context) (bool, error) {
+		return false, core.NewHTTPError(403, "no")
+	})}
+	a := app.New(cfg, provider(srv))
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitFor(t, srv, "listen")
+	_ = a.Stop(context.Background())
+	if len(srv.routes) < 2 || srv.routes[0] != "GET /health" || srv.routes[1] != "USE" {
+		t.Fatalf("routes = %v, want health probe registered before the global guard middleware", srv.routes)
+	}
+}
+
 func TestStopAfterFailedInitDestroysOnlyInitialized(t *testing.T) {
 	srv := newFakeServer()
 	a := app.New(nil, provider(srv)).

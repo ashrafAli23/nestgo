@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	core "github.com/ashrafAli23/nestgo/core"
+	"go.uber.org/fx"
 )
 
 type lifecycleSvc struct{ log *[]string }
@@ -81,20 +82,39 @@ func TestServiceWithErrorReturningConstructor(t *testing.T) {
 func TestServiceRejectsInvalidConstructor(t *testing.T) {
 	defer func() {
 		r := recover()
-		if r == nil || !strings.Contains(r.(string), "di.Service") {
+		msg, ok := r.(string)
+		if !ok || !strings.Contains(msg, "di.Service") {
 			t.Fatalf("expected a di.Service panic for a non-func constructor, got %v", r)
 		}
 	}()
 	Service(42)
 }
 
+func TestServiceWithoutLifecycleEmitsNoHook(t *testing.T) {
+	var got int
+	app := newTestApp(&fakeServer{}, core.DefaultConfig(),
+		Service(func() *plainSvc { return &plainSvc{v: 7} }),
+		Invoke(func(reg LifecycleRegistration) { got = len(reg.InitHooks) + len(reg.DestroyHooks) }),
+	)
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Stop(context.Background())
+	if got != 0 {
+		t.Fatalf("lifecycle hook count = %d, want 0 for a service with no lifecycle interfaces", got)
+	}
+}
+
 func TestModuleControllerSupplyCompose(t *testing.T) {
 	var log []string
 	var supplied *plainSvc
+	var raw string
 	m := Module("users",
 		Controller(func() *lifecycleCtrl { return &lifecycleCtrl{log: &log} }),
 		Supply(&plainSvc{v: 3}),
 		Invoke(func(p *plainSvc) { supplied = p }),
+		fx.Provide(func() string { return "raw" }),
+		fx.Invoke(func(s string) { raw = s }),
 	)
 	app := newTestApp(&fakeServer{}, core.DefaultConfig(), m)
 	if err := app.Start(context.Background()); err != nil {
@@ -106,5 +126,8 @@ func TestModuleControllerSupplyCompose(t *testing.T) {
 	}
 	if supplied == nil || supplied.v != 3 {
 		t.Fatalf("Supply value not injected: %+v", supplied)
+	}
+	if raw != "raw" {
+		t.Fatalf("raw fx option did not compose with di wrappers inside di.Module: raw = %q, want %q", raw, "raw")
 	}
 }

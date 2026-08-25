@@ -38,7 +38,7 @@ func main() {
 
     a := app.New(cfg, ginadapter.New)
     a.Use(middleware.Recovery(), middleware.Logger(), middleware.RequestID())
-    a.Register(ctrl, users, db)
+    a.Register(db, users, ctrl)
 
     if err := a.Run(); err != nil {
         log.Fatal(err)
@@ -63,19 +63,24 @@ matches **none** is a startup error — `Start`/`Run` return
 `app: Register: value of type T implements none of ...` — so a typo never silently drops a
 component.
 
-Reverse destroy order means dependencies close after their dependents: register `db` before the
-service that uses it, and the service is destroyed first.
+Register in dependency order — `db` → services → controllers — so reverse destroy closes
+dependents first.
 
 ## Lifecycle, exactly like the DI path
 
 Both `app` and `di` delegate to the same internal bootstrap code, so the sequence is identical:
 
-**Start:** middleware from `Use` → global prefix, `GlobalMiddlewares`, `RequestTimeout`, global
-guards/pipes/interceptors/filters → `/health`, `/ready` → controllers → `OnModuleInit` hooks →
-listen. If an init hook fails, the server never listens and `Start` returns the error.
+**Start:** middleware from `Use` → `/health`, `/ready` → global prefix, `GlobalMiddlewares`,
+`RequestTimeout`, global guards/pipes/interceptors/filters → controllers → `OnModuleInit` hooks →
+listen. Health probes are registered before the global guards/interceptors/filters, so they are
+never wrapped by them. If an init hook fails, the server never listens and `Start` returns the
+error.
 
 **Stop:** drain in-flight requests (`ShutdownTimeout`) → `Config.OnShutdown` hooks →
 `OnModuleDestroy` hooks.
+
+On the `di` path the same rule holds: services registered with `di.Service` are initialized before
+controllers and destroyed after them.
 
 `Run` blocks until `SIGINT`/`SIGTERM` or a fatal server error (port in use, bad certificate),
 then stops gracefully and returns the error, if any. It never calls `os.Exit` — you decide.
