@@ -1,7 +1,7 @@
 ---
 title: Validation & Error Handling
 description: Request validation and HTTP error handling in Go with NestGo — DTO validation, struct tags, typed HTTP errors, and RFC 7807 problem details for Golang APIs.
-nav_order: 11
+nav_order: 12
 ---
 
 # Request Validation and HTTP Error Handling in Go

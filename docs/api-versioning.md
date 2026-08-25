@@ -1,7 +1,7 @@
 ---
 title: API Versioning
 description: API versioning in Go with NestGo — URI, header, and media type versioning strategies for Golang REST APIs, with versioned controllers and examples.
-nav_order: 12
+nav_order: 13
 ---
 
 # API Versioning in Go: URI, Header, and Media Type Strategies

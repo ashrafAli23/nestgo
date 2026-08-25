@@ -1,7 +1,7 @@
 ---
 title: NestGo vs NestJS
 description: NestGo vs NestJS compared - a NestJS alternative for Go with guards, interceptors, and DI. Concept mapping, side-by-side code, and Golang migration tips.
-nav_order: 16
+nav_order: 17
 ---
 
 # NestGo vs NestJS: A NestJS Alternative for Go

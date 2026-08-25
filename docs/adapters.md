@@ -1,7 +1,7 @@
 ---
 title: Adapters (Gin & Fiber)
 description: Use the Gin adapter or Fiber adapter with NestGo to swap web frameworks in Go with one line. Install, context safety, and Gin vs Fiber guidance.
-nav_order: 14
+nav_order: 15
 ---
 
 # Gin and Fiber Adapters: Swap Web Frameworks in Go with One Line

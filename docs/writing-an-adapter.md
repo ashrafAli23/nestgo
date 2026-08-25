@@ -1,7 +1,7 @@
 ---
 title: Writing an Adapter
 description: Write a NestGo adapter in Go — implement core.Server and core.Context, follow the contract rules, and prove it with the 22-check conformance suite.
-nav_order: 18
+nav_order: 19
 ---
 
 # Writing a NestGo Adapter in Go: Implement the Contract, Prove It with the Conformance Suite

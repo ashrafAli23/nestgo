@@ -19,7 +19,9 @@ go test ./...
 ```
 nestgo/
 ├── core/           # Interfaces & types (ZERO external deps)
+├── app/            # No-DI application runner
 ├── di/             # DI container (depends on uber/fx)
+├── internal/bootstrap/  # Shared bootstrap logic for app/ and di/ (must not import fx)
 ├── middleware/     # HTTP middleware (depends on core/ only)
 ├── conformance/    # Adapter conformance suite (depends on core/ only)
 ├── go.mod
@@ -47,6 +49,8 @@ Adapters live in separate repositories:
    ```
 
 5. **Guards, Interceptors, Filters all compile to MiddlewareFunc.** This keeps the router interface simple.
+
+6. **app/ and internal/bootstrap/ never import fx.** A test enforces it; the no-DI path must stay fx-free.
 
 ## How to Add Things
 

@@ -138,6 +138,30 @@ import fiberadapter "github.com/ashrafAli23/nestgo-fiber-adapter"
 app := di.NewApp(config, fiberadapter.New, /* same modules */)
 ```
 
+## Two ways to bootstrap
+
+The `main` above uses the `di` package. If you'd rather not use a DI container, the `app`
+package runs the same controllers with plain constructors and no fx in your binary:
+
+```go
+func main() {
+    cfg := core.DefaultConfig()
+    cfg.Addr = ":3000"
+    cfg.GlobalPrefix = "/api"
+
+    a := app.New(cfg, ginadapter.New)
+    a.Use(middleware.Recovery(), middleware.Logger())
+    a.Register(NewUserController())
+    if err := a.Run(); err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
+Everything else on this page is identical for both. See
+[Application Without DI](plain-app.html) and [Dependency Injection](dependency-injection.html)
+for when to choose which.
+
 ## What each part does
 
 ### Config

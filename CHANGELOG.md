@@ -9,8 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `app` package — run a NestGo application without dependency injection: `app.New(cfg, adapter.New).Use(...).Register(controllers, services...).Run()`; full feature parity with `di.NewApp` (routing globals, health probes, versioning, lifecycle hooks, graceful shutdown); guaranteed fx-free (enforced by test)
+- `di.Module`, `di.Controller`, `di.Service`, `di.Supply`, `di.Invoke`, `di.Option` — fx becomes an implementation detail; `di.Service` provides one instance and auto-registers `OnModuleInit`/`OnModuleDestroy`
+- Controllers implementing `OnModuleInit`/`OnModuleDestroy` now get their hooks on the DI path too
+- Dependabot, issue/PR templates, `SECURITY.md`, `CODE_OF_CONDUCT.md`
 - `conformance` package — a reusable behavioral test suite any adapter runs from its own tests via `conformance.Run(t, factory)`: 22 named checks, each a subtest against a real server on a free port, covering routing, request/response semantics, the middleware chain contract, error mapping and panic safety, clone/use-after-release safety, streaming and SSE, body limits, and graceful shutdown; `Options.Skip` records genuine platform gaps by check name. Imports only `core` + stdlib; nothing in `core/`, `di/`, or `middleware/` changed
 - `.github/workflows/ci.yml` — build, vet, race tests, and `govulncheck` on every push to `main` and pull request
+
+### Changed
+
+- `di` now delegates to the shared `internal/bootstrap` package (no behavior change; exported API unchanged)
+- Conformance suite silences framework logs during runs
 
 ### Fixed
 

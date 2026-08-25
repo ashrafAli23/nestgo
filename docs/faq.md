@@ -1,7 +1,7 @@
 ---
 title: FAQ
 description: Frequently asked questions about NestGo, the NestJS-inspired Go framework - Gin and Fiber adapters, validation, DI, performance, and Golang versions.
-nav_order: 17
+nav_order: 18
 ---
 
 # NestGo FAQ: Common Questions About the NestJS-Style Go Framework

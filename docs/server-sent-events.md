@@ -1,7 +1,7 @@
 ---
 title: Server-Sent Events
 description: Server-sent events in Go with NestGo — build real-time streaming Golang APIs with SSE channels, plus when to reach for WebSockets instead.
-nav_order: 13
+nav_order: 14
 ---
 
 # Server-Sent Events (SSE) in Go: Real-Time Streaming APIs

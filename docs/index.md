@@ -18,7 +18,7 @@ go get github.com/ashrafAli23/nestgo-gin-adapter    # or nestgo-fiber-adapter
 
 - **Familiar architecture, idiomatic Go** — if you know NestJS, you already know where everything goes. No decorators or runtime reflection on the hot path: NestGo uses Go generics for type-safe parameter extraction.
 - **Swap HTTP engines in one line** — the core is interfaces only. Run on [Gin](https://gin-gonic.com) or [Fiber](https://gofiber.io) and switch adapters without touching a single handler.
-- **Dependency injection built in** — powered by [uber/fx](https://github.com/uber-go/fx), with module-based composition, constructor injection, and lifecycle hooks.
+- **Dependency injection is optional** — plain constructors with the `app` package, or [uber/fx](https://github.com/uber-go/fx) modules with `di`; same behavior either way.
 - **Production middleware included** — CORS, Helmet, rate limiting, CSRF, request ID, distributed tracing, timeouts, ETag, idempotency, body limits, uploads, compression, and structured request logging.
 - **Production-ready lifecycle** — graceful shutdown on SIGTERM, TLS, health and readiness probes for Kubernetes, and pluggable structured logging.
 
@@ -61,7 +61,7 @@ app.Run()
 | [Getting Started](getting-started.html) | [Guards](guards.html) · [Interceptors](interceptors.html) | [Production Guide](production-guide.html) |
 | [Controllers & Routing](controllers-and-routing.html) | [Pipes](pipes.html) · [Exception Filters](exception-filters.html) | [Middleware Reference](middleware.html) |
 | [Type-Safe Handlers](type-safe-handlers.html) | [Validation & Errors](validation-and-errors.html) | [Adapters: Gin & Fiber](adapters.html) · [Writing an Adapter](writing-an-adapter.html) |
-| [Dependency Injection](dependency-injection.html) | [API Versioning](api-versioning.html) · [Server-Sent Events](server-sent-events.html) | [FAQ](faq.html) |
+| [Application Without DI](plain-app.html) · [Dependency Injection](dependency-injection.html) | [API Versioning](api-versioning.html) · [Server-Sent Events](server-sent-events.html) | [FAQ](faq.html) |
 
 Coming from TypeScript? Read [NestGo vs NestJS](nestgo-vs-nestjs.html) for a concept-by-concept mapping.
 

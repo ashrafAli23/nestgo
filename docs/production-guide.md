@@ -1,7 +1,7 @@
 ---
 title: Production Guide
 description: Go API production checklist for NestGo — graceful shutdown, TLS, Kubernetes health checks, timeouts, structured logging, and security in Golang.
-nav_order: 15
+nav_order: 16
 ---
 
 # Production Guide: Running a NestGo API in Production

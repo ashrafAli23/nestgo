@@ -22,7 +22,7 @@ NestGo brings the best ideas from [NestJS](https://nestjs.com) to Go: **Guards**
 - **Zero-dep core** — interfaces only, no framework lock-in
 - **Adapter pattern** — swap Gin/Fiber without changing handlers
 - **Adapter conformance suite** — 22 behavioral checks any adapter runs to prove it implements the contract
-- **Dependency injection** — uber/fx powered, module-based
+- **Dependency injection — optional** — plain-Go `app` package, or uber/fx-powered modules via `di`
 - **Guards** — auth/RBAC checks before handlers run
 - **Interceptors** — before/after logic (logging, caching, timing)
 - **Pipes** — transform/validate extracted values; `GlobalPipes` + `ValidateFunc` for app-wide validation
@@ -74,11 +74,12 @@ go get github.com/ashrafAli23/nestgo-validator
 package main
 
 import (
+    "log"
+
+    "github.com/ashrafAli23/nestgo/app"
     "github.com/ashrafAli23/nestgo/core"
-    "github.com/ashrafAli23/nestgo/di"
     "github.com/ashrafAli23/nestgo/middleware"
     ginadapter "github.com/ashrafAli23/nestgo-gin-adapter"
-    "go.uber.org/fx"
 )
 
 // ─── DTO ────────────────────────────────────────────────────────────────────
@@ -125,25 +126,31 @@ func (c *UserController) Create(ctx core.Context, dto *CreateUserDTO) error {
 // ─── Main ───────────────────────────────────────────────────────────────────
 
 func main() {
-    config := core.DefaultConfig()
-    config.Addr = ":3000"
-    config.GlobalPrefix = "/api"
+    cfg := core.DefaultConfig()
+    cfg.Addr = ":3000"
+    cfg.GlobalPrefix = "/api"
 
-    app := di.NewApp(config, ginadapter.New,
-        fx.Invoke(func(server core.Server) {
-            server.Use(middleware.Recovery())
-            server.Use(middleware.Logger())
-            server.Use(middleware.RequestID())
-            server.Use(middleware.Helmet())
-            server.Use(middleware.CORS())
-        }),
-        fx.Module("users",
-            fx.Provide(di.AsController(NewUserController)),
-        ),
-    )
-    app.Run()
+    a := app.New(cfg, ginadapter.New)
+    a.Use(middleware.Recovery(), middleware.Logger())
+    a.Register(NewUserController())
+    if err := a.Run(); err != nil {
+        log.Fatal(err)
+    }
 }
 ```
+
+**Prefer dependency injection?** The same app with the `di` package:
+
+```go
+app := di.NewApp(config, ginadapter.New,
+    di.Module("users", di.Controller(NewUserController)),
+)
+app.Run()
+```
+
+DI is optional — `app` and `di` share one implementation and behave identically. See the docs for
+[Application Without DI](https://ashrafali23.github.io/nestgo/plain-app.html) and
+[Dependency Injection](https://ashrafali23.github.io/nestgo/dependency-injection.html).
 
 ```text
 GET  /api/users          → List users
@@ -633,10 +640,12 @@ nestgo/
 │   ├── sse.go, websocket.go, versioning.go
 │   ├── lifecycle.go, logger.go, meta.go, route.go
 │   └── example_test.go
+├── app/            # Run without DI
 ├── di/             # DI container (uber/fx)
 │   ├── container.go
 │   ├── lifecycle.go
 │   └── health.go
+├── internal/bootstrap/  # Shared bootstrap (used by app and di)
 ├── middleware/     # HTTP middleware (stdlib only)
 │   ├── cors.go, helmet.go, ratelimit.go
 │   ├── requestid.go, timeout.go, csrf.go

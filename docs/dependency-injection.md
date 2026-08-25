@@ -1,248 +1,127 @@
 ---
 title: Dependency Injection
 description: Dependency injection in Go with NestGo's uber fx powered DI container — modules, constructor injection, controllers, and lifecycle hooks in Golang.
-nav_order: 10
+nav_order: 11
 ---
 
 # Dependency Injection in Go with NestGo
 
-NestGo ships a dependency injection (DI) container for Go built on the [uber fx framework](https://github.com/uber-go/fx). You declare constructors, group them into modules, and the Go DI container wires the object graph, registers your controllers, and manages the application lifecycle for you.
+Dependency injection is optional — see [Application Without DI](plain-app.html) if you'd rather
+wire plain Go constructors by hand. The `di` package gives you NestJS-style modules and providers
+on top of [uber/fx](https://github.com/uber-go/fx), with a vocabulary that never requires typing
+`fx.` in your own code.
 
-If you have used NestJS, the mental model maps directly: `@Module()` becomes `fx.Module`, `@Injectable()` becomes a plain constructor passed to `fx.Provide`, and `@Controller()` becomes a constructor wrapped in `di.AsController`.
+## Modules and providers
 
-## How does the NestGo DI container work?
-
-The `di` package uses [go.uber.org/fx](https://github.com/uber-go/fx) under the hood but exposes a small API:
-
-| Function | Purpose |
-|----------|---------|
-| `di.NewApp` | Builds the `*fx.App` from a config, a server adapter, and your modules |
-| `di.AsController` | Tags a constructor so its result is auto-registered as a controller |
-| `di.AsInitHook` | Tags a constructor whose result runs `OnModuleInit` at startup |
-| `di.AsDestroyHook` | Tags a constructor whose result runs `OnModuleDestroy` at shutdown |
-| `di.ConfigModule` | Provides a `*core.Config` to the container |
-| `di.CoreModule` | Bundles controller registration, health endpoints, and server lifecycle |
-
-Everything else is standard fx: `fx.Provide` registers constructors, `fx.Module` groups them, `fx.Invoke` forces execution at startup.
-
-## Bootstrapping with NewApp
-
-`di.NewApp` creates the application from three ingredients — a config, a `ServerProvider`, and any number of `fx.Option` modules:
+A module groups a feature's controller, services, and repositories under a name — the Go
+equivalent of a NestJS `@Module()`:
 
 ```go
-func NewApp(config *core.Config, provider ServerProvider, opts ...fx.Option) *fx.App
-```
+var Module = di.Module("users",
+    di.Controller(NewUserController),   // routes registered automatically
+    di.Service(NewUserService),         // injectable by its concrete type
+    di.Service(NewUserRepository),
+)
 
-A minimal `main.go`:
-
-```go
 func main() {
-    config := core.DefaultConfig()
-    config.Addr = ":3000"
-    config.GlobalPrefix = "/api"
-
-    app := di.NewApp(config, ginadapter.New,
-        users.Module,
-        products.Module,
-    )
-    app.Run()
+    di.NewApp(core.DefaultConfig(), ginadapter.New, users.Module, orders.Module).Run()
 }
 ```
 
-`app.Run()` starts the fx lifecycle: constructors run, controllers are registered, the HTTP server starts, and the process blocks until a shutdown signal arrives (see the [Production Guide](production-guide.html) for the full shutdown flow).
+Constructor injection is just function parameters: `NewUserService(repo *UserRepository)`
+declares its dependency, and the container resolves it by type. No registration order matters
+inside a module — `di.NewApp` builds the graph from the constructor signatures, then runs
+`app.Run()`.
 
-### What NewApp does
+## The vocabulary
 
-1. Provides `*core.Config` to the container (via `ConfigModule`; `nil` falls back to `core.DefaultConfig()`)
-2. Creates the `core.Server` using your adapter's `ServerProvider`
-3. Creates a `core.Router` — applying `GlobalPrefix`, `GlobalMiddlewares`, `ValidateFunc`, and the global guards, pipes, interceptors, and filters from the config
-4. Appends your modules, then `CoreModule`, which registers health endpoints, controllers, lifecycle hooks, and the server itself
+`di` wraps every fx primitive you need, so nothing in your code has to import
+`go.uber.org/fx` directly:
 
-### ServerProvider: adapter-agnostic by design
+| `di` function | fx equivalent | Purpose |
+|---|---|---|
+| `di.Module(name, opts...)` | `fx.Module` | groups related providers under a name |
+| `di.Controller(ctor)` | provide into the controllers group | registers a controller's constructor; its routes are wired automatically |
+| `di.Service(ctor)` | `fx.Provide` + automatic lifecycle hooks | registers a service constructor, one instance, injectable by its concrete type |
+| `di.Supply(values...)` | `fx.Supply` | provides already-constructed values (a `*sql.DB`, a config struct) |
+| `di.Invoke(fns...)` | `fx.Invoke` | runs a function at startup with its parameters injected |
+| `di.Option` | `fx.Option` | the option type every one of the above returns |
 
-`ServerProvider` is what keeps the DI package free of any HTTP engine dependency:
+## Services with lifecycle
+
+`di.Service(ctor)` takes a `func` returning `(T)` or `(T, error)` and creates **exactly one
+instance** of `T`, injectable anywhere else in the graph by its concrete type. If `T` implements
+`core.OnModuleInit` and/or `core.OnModuleDestroy`, the hooks are registered automatically — no
+separate annotation needed — and the service is constructed **eagerly at startup** so its
+`OnModuleInit` can run before the server listens:
 
 ```go
-type ServerProvider func(config *core.Config) core.Server
+type DB struct{ pool *pgxpool.Pool }
+
+func NewDB() (*DB, error) {
+    pool, err := pgxpool.New(context.Background(), os.Getenv("DATABASE_URL"))
+    return &DB{pool: pool}, err
+}
+
+func (d *DB) OnModuleInit(ctx context.Context) error   { return d.pool.Ping(ctx) }
+func (d *DB) OnModuleDestroy(ctx context.Context) error { d.pool.Close(); return nil }
+
+var Module = di.Module("core", di.Service(NewDB))
 ```
 
-You pass the adapter's `New` function, and the `di` package never imports Gin or Fiber. Swapping engines is a one-line change:
+`di.AsInitHook` / `di.AsDestroyHook` still exist for tagging a constructor's result directly into
+the lifecycle groups, but each annotated call constructs a **separate instance** — prefer
+`di.Service` so your service and its lifecycle hooks share the one instance.
+
+## Controllers with lifecycle
+
+A controller implementing `OnModuleInit` and/or `OnModuleDestroy` gets its hooks registered too —
+`di.Controller` detects the same interfaces `di.Service` does. It is initialized before the
+server starts listening on both the `di` path and the `app` path:
 
 ```go
-di.NewApp(config, ginadapter.New, ...)   // Gin
-di.NewApp(config, fiberadapter.New, ...) // Fiber
+func (c *UserController) OnModuleInit(ctx context.Context) error {
+    return c.svc.WarmCache(ctx)
+}
 ```
 
-## Modules: fx.Module and fx.Provide in Go
+## Ordering
 
-A module is an `fx.Option` that groups related providers — the Go equivalent of a NestJS `@Module()`:
+The sequence is identical to the `app` package, because both delegate to the same internal
+bootstrap code:
+
+**Start:** middleware from `di.Invoke`/module setup → global prefix, `GlobalMiddlewares`,
+`RequestTimeout`, global guards/pipes/interceptors/filters → `/health`, `/ready` → controllers →
+`OnModuleInit` hooks → listen. If an init hook fails, the server never listens.
+
+**Stop:** drain in-flight requests (`ShutdownTimeout`) → `Config.OnShutdown` hooks →
+`OnModuleDestroy` hooks.
+
+One difference from `app`: `app.Register` destroys components in strict reverse registration
+order, but on the `di` path `OnModuleDestroy` hooks are collected into an fx group — **within
+that group, fx does not guarantee order.** Register dependencies as separate services with
+explicit constructor dependencies (rather than relying on destroy order) if teardown ordering
+matters to you.
+
+## Raw fx escape hatch
+
+`di.Option` is a type alias for `fx.Option`, so raw fx options mix in anywhere a `di.Option` is
+expected — `fx.Provide`, `fx.Annotate`, `fx.Decorate`, or anything else from the fx API:
 
 ```go
-package users
-
-var Module = fx.Module("users",
-    fx.Provide(di.AsController(NewUserController)),
-    fx.Provide(NewUserService),
-    fx.Provide(NewUserRepository),
+di.Module("users",
+    di.Controller(NewUserController),
+    fx.Provide(fx.Annotate(NewUserRepository, fx.As(new(Repository)))),
 )
 ```
 
-Each constructor listed in `fx.Provide` is lazy: it runs only when something in the graph needs its result, and each result is a singleton shared across the app.
-
-## Registering controllers with AsController
-
-`di.AsController` annotates a controller constructor so the container collects it into a group and auto-registers its routes:
-
-```go
-fx.Provide(di.AsController(user.NewController))
-```
-
-At startup, `CoreModule` gathers every tagged controller and calls its `RegisterRoutes(router)` method. It also auto-detects two optional interfaces:
-
-- `core.PrefixedController` — a `Prefix() string` method prefixes all of the controller's routes (e.g. `/users`)
-- `core.VersionedController` — a `Version() string` method applies the configured API versioning strategy (URI prefix like `/v1`, or a version guard for header/media-type strategies)
-
-## Constructor injection: service and repository example
-
-Constructor injection in Go is just function parameters. Declare what you need; the container resolves it by type:
-
-```go
-// Repository — depends on the database pool.
-type UserRepository struct {
-    db *pgxpool.Pool
-}
-
-func NewUserRepository(db *pgxpool.Pool) *UserRepository {
-    return &UserRepository{db: db}
-}
-
-// Service — depends on the repository.
-type UserService struct {
-    repo *UserRepository
-}
-
-func NewUserService(repo *UserRepository) *UserService {
-    return &UserService{repo: repo}
-}
-
-// Controller — depends on the service.
-type UserController struct {
-    svc *UserService
-}
-
-func NewUserController(svc *UserService) *UserController {
-    return &UserController{svc: svc}
-}
-
-func (c *UserController) Prefix() string { return "/users" }
-
-func (c *UserController) RegisterRoutes(r core.Router) {
-    r.GET("/:id", core.Handle2(core.RCtx(), core.PInt64("id"), c.svc.GetByID))
-}
-
-var Module = fx.Module("users",
-    fx.Provide(di.AsController(NewUserController)),
-    fx.Provide(NewUserService),
-    fx.Provide(NewUserRepository),
-)
-```
-
-No registration order matters inside a module — fx builds the graph from the constructor signatures. Injectable types available out of the box include `*core.Config`, `core.Server`, and `core.Router`.
-
-## Lifecycle hooks: OnModuleInit and OnModuleDestroy
-
-Services that need startup or teardown logic implement the `core` lifecycle interfaces:
-
-```go
-type OnModuleInit interface {
-    OnModuleInit(ctx context.Context) error
-}
-
-type OnModuleDestroy interface {
-    OnModuleDestroy(ctx context.Context) error
-}
-```
-
-Tag the constructors with `di.AsInitHook` / `di.AsDestroyHook` so the container collects and runs them:
-
-```go
-type DBService struct{ pool *pgxpool.Pool }
-
-func (s *DBService) OnModuleInit(ctx context.Context) error {
-    // Connect to the database, warm caches, etc.
-    return nil
-}
-
-func (s *DBService) OnModuleDestroy(ctx context.Context) error {
-    s.pool.Close()
-    return nil
-}
-
-// Register:
-fx.Provide(di.AsInitHook(NewDBService))
-fx.Provide(di.AsDestroyHook(NewDBService))
-```
-
-Behavior at runtime:
-
-- **Startup** — all `OnModuleInit` hooks run in order, and they all complete **before the server starts listening**. If any returns an error, startup fails.
-- **Shutdown** — the server drains in-flight requests first, then `config.OnShutdown` hooks run, and only then do the `OnModuleDestroy` hooks run — so a hook can safely close a DB pool without cutting off requests still being served. Errors are logged but do not stop the remaining hooks.
-
-For process-level cleanup that is not tied to a service (flushing queues, closing pools created in `main`), you can also use `config.OnShutdown` — covered in the [Production Guide](production-guide.html).
-
-## What is inside CoreModule?
-
-`di.CoreModule` is appended automatically by `NewApp`. It bundles four `fx.Invoke` calls:
-
-```go
-var CoreModule = fx.Module("nestgo",
-    fx.Invoke(RegisterHealthEndpoints), // GET /health and /ready (if enabled in config)
-    fx.Invoke(registerControllers),     // wires all AsController-tagged controllers
-    fx.Invoke(RegisterLifecycleHooks),  // runs OnModuleInit / OnModuleDestroy hooks
-    fx.Invoke(StartServer),             // fx lifecycle: start/stop + SIGINT/SIGTERM handling
-)
-```
-
-The order of the last two invokes is deliberate: fx runs `OnStart` hooks in append order and `OnStop` hooks in reverse, so `OnModuleInit` completes before the server listens, and on shutdown the server drains in-flight requests before `OnModuleDestroy` closes dependencies. Two failure modes are also fail-fast: an invalid route configuration makes controller registration fail startup with a clear error, and a server that cannot start (port already in use, bad certificate) logs the error and shuts the app down with exit code 1 instead of idling without a listener.
-
-You never add `CoreModule` yourself when using `NewApp` — it is always the last option.
-
-## ConfigModule
-
-`di.ConfigModule(config)` provides a `*core.Config` to the container, so any constructor can inject it:
-
-```go
-func NewUserService(cfg *core.Config, repo *UserRepository) *UserService {
-    // cfg.Debug, cfg.AppName, ...
-    return &UserService{repo: repo}
-}
-```
-
-If the config passed in is `nil`, `core.DefaultConfig()` is used. `NewApp` calls `ConfigModule` for you; you only need it directly when assembling an `fx.App` by hand.
-
-## Module ordering: why your modules come before CoreModule
-
-`NewApp` appends options in this order: base providers, **your modules**, then `CoreModule`. This ordering matters for middleware.
-
-Route handlers are added by controller registration inside `CoreModule`. Both adapters compose each route's middleware chain at registration time, so middleware registered *after* a route will not wrap that route's handler. Because your modules run first, any middleware you register there (for example via `fx.Invoke(func(server core.Server) { server.Use(...) })`) is in place before the routes exist, and correctly wraps every route:
-
-```go
-app := di.NewApp(config, fiberadapter.New,
-    // Runs BEFORE RegisterControllers — middleware wraps all routes:
-    fx.Invoke(func(server core.Server) {
-        server.Use(middleware.Recovery())
-        server.Use(middleware.Logger())
-    }),
-    users.Module,
-)
-```
-
-The same guarantee applies to `config.GlobalMiddlewares`, which `NewApp` applies while building the router — before any controller routes are registered.
+Reach for this when you need fx features `di` doesn't wrap directly, such as annotated
+interfaces, named/grouped values beyond controllers and lifecycle hooks, or decorators.
 
 ## Next steps
 
+- [Application Without DI](plain-app.html) — the same behavior with plain Go constructors, no fx
+- [Controllers & Routing](controllers-and-routing.html)
 - [Production Guide](production-guide.html) — graceful shutdown, health probes, TLS, and the full config reference
-- [Guards](guards.html) — auth and RBAC checks that run before handlers
-- [Middleware](middleware.html) — the built-in middleware stack and how to order it
 
 Source: [github.com/ashrafAli23/nestgo](https://github.com/ashrafAli23/nestgo)
